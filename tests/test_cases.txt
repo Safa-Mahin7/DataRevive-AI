@@ -1,0 +1,57 @@
+﻿DATAREVIVE AI - TEST CASES
+Dataset: Titanic
+
+TC01 - Dataset Upload
+Input: titanic_artificial.csv
+Expected: Dataset loads successfully with 893 rows and 12 columns.
+
+TC02 - Missing Value Detection
+Expected:
+Age: 182
+Cabin: 688
+Embarked: 5
+
+TC03 - Duplicate Detection
+Expected: 2 duplicate rows detected.
+
+TC04 - Invalid Age Detection
+Expected:
+Negative ages: 1
+Age above 100: 1
+
+TC05 - Inconsistent Category Detection
+Expected:
+"MALE": 1
+"female ": 1
+
+TC06 - Data Cleaning
+Expected:
+Missing values handled appropriately.
+Duplicate rows handled appropriately.
+Invalid ages handled appropriately.
+Inconsistent text formatting standardized.
+
+TC07 - Data Quality Score
+Expected: A quality score is generated before and after cleaning.
+
+TC08 - Cleaned Dataset Export
+Expected: Cleaned dataset downloads successfully as CSV.
+
+NOTE:
+These are planned test cases, not completed application test results.
+Actual results will be recorded after application integration.
+TC09 - Target Column Preservation
+Expected: Survived remains available as the prediction target.
+
+TC10 - Data Leakage Prevention
+Expected: Survived is excluded from input features.
+
+TC11 - Consistent ML Evaluation
+Expected: Original and cleaned datasets use the same validation split and evaluation metric.
+
+TC12 - Model Performance Comparison
+Expected: Accuracy and other selected metrics are reported before and after cleaning.
+Note: Improvement is not guaranteed; results must be measured honestly.
+
+TC13 - Reproducibility
+Expected: A fixed random seed produces reproducible evaluation results.

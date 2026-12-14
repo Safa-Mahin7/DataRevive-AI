@@ -1,0 +1,16 @@
+
+--- DATASET VERIFICATION REPORT ---
+
+Total rows: Actual=893, Expected=893 | PASS
+Total columns: Actual=12, Expected=12 | PASS
+Missing values - Age: Actual=182, Expected=182 | PASS
+Missing values - Cabin: Actual=688, Expected=688 | PASS
+Missing values - Embarked: Actual=5, Expected=5 | PASS
+Duplicate rows: Actual=2, Expected=2 | PASS
+Negative ages: Actual=1, Expected=1 | PASS
+Age above 100: Actual=1, Expected=1 | PASS
+Sex value - 'MALE': Actual=1, Expected=1 | PASS
+Sex value - 'female ': Actual=1, Expected=1 | PASS
+
+RESULT: 10/10 checks passed
+All dataset verification checks passed!

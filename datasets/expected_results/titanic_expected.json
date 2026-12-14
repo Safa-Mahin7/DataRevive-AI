@@ -1,0 +1,30 @@
+﻿{
+    "dataset": "Titanic Artificially Corrupted",
+    "expected_shape": {
+        "rows": 893,
+        "columns": 12
+    },
+    "expected_issues": {
+        "missing_values": {
+            "Age": 182,
+            "Cabin": 688,
+            "Embarked": 5
+        },
+        "duplicate_rows": 2,
+        "invalid_values": {
+            "Age_negative": 1,
+            "Age_above_100": 1
+        },
+        "inconsistent_values": {
+            "Sex": ["MALE", "female "]
+        }
+    },
+    "injected_errors": {
+        "additional_missing_Age": 5,
+        "additional_missing_Embarked": 3,
+        "duplicate_rows_added": 2,
+        "negative_Age_added": 1,
+        "Age_above_100_added": 1,
+        "inconsistent_Sex_values_added": 2
+    }
+}

@@ -1,0 +1,34 @@
+﻿{
+    "dataset": "Adult Census Artificially Corrupted",
+    "expected_shape": {
+        "rows": 32564,
+        "columns": 15
+    },
+    "expected_issues": {
+        "missing_values": {
+            "age": 10,
+            "workclass": 1836,
+            "education": 5,
+            "occupation": 1843,
+            "native-country": 583
+        },
+        "duplicate_rows": 27,
+        "invalid_values": {
+            "age_negative": 1,
+            "age_above_100": 1,
+            "hours_per_week_negative": 1
+        },
+        "inconsistent_values": {
+            "sex": ["MALE", "female "]
+        }
+    },
+    "injected_errors": {
+        "additional_missing_age": 10,
+        "additional_missing_education": 5,
+        "duplicate_rows_added": 3,
+        "negative_age_added": 1,
+        "age_above_100_added": 1,
+        "negative_hours_added": 1,
+        "inconsistent_sex_values_added": 2
+    }
+}

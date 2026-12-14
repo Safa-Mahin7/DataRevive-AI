@@ -1,0 +1,3 @@
+WINE DATASET VERIFICATION REPORT
+================================
+Overall result: PASS

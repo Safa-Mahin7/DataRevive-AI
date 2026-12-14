@@ -1,0 +1,3 @@
+BANK MARKETING VERIFICATION REPORT
+==================================
+Overall result: PASS

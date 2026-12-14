@@ -1,0 +1,20 @@
+Test ID,Test Area,Dataset,Status,Remarks
+T01,Dataset Preparation,Titanic,PASS,Original and artificial datasets prepared
+T02,Dataset Preparation,Adult Census Income,PASS,Original and artificial datasets prepared
+T03,Dataset Preparation,Wine Red,PASS,Original and artificial datasets prepared
+T04,Dataset Preparation,Wine White,PASS,Original and artificial datasets prepared
+T05,Dataset Preparation,Bank Marketing,PASS,Original and artificial datasets prepared
+T06,Dataset Verification,Titanic,PASS,10 of 10 checks passed
+T07,Dataset Verification,Adult Census Income,PASS,13 of 13 checks passed
+T08,Dataset Verification,Wine Red,PASS,9 of 9 checks passed
+T09,Dataset Verification,Wine White,PASS,9 of 9 checks passed
+T10,Dataset Verification,Bank Marketing,PASS,12 of 12 checks passed
+T11,Data Preservation,Titanic,PASS,6 of 6 checks passed
+T12,Application Upload,All Datasets,PENDING,Awaiting integration
+T13,Error Detection,All Datasets,PENDING,Awaiting integration
+T14,Data Cleaning,All Datasets,PENDING,Awaiting integration
+T15,Quality Score,All Datasets,PENDING,Awaiting integration
+T16,CSV Export,All Datasets,PENDING,Awaiting integration
+T17,ML Evaluation,Classification and Regression,PENDING,Awaiting integration
+T18,AI Recommendations,All Datasets,PENDING,Awaiting integration
+T19,Final Report Generation,All Datasets,PENDING,Awaiting integration

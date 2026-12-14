@@ -1,0 +1,17 @@
+{
+    "expected_rows": 45214,
+    "expected_columns": 17,
+    "missing_age": 10,
+    "missing_job": 5,
+    "total_missing": 15,
+    "duplicate_rows": 3,
+    "negative_age": 1,
+    "age_above_100": 1,
+    "negative_campaign": 1,
+    "inconsistent_job": 1,
+    "inconsistent_marital": 1,
+    "valid_target_values": [
+        "no",
+        "yes"
+    ]
+}

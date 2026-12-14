@@ -1,0 +1,19 @@
+
+--- ADULT DATASET VERIFICATION REPORT ---
+
+Total rows: Actual=32564, Expected=32564 | PASS
+Total columns: Actual=15, Expected=15 | PASS
+Missing values - age: Actual=10, Expected=10 | PASS
+Missing values - workclass: Actual=1836, Expected=1836 | PASS
+Missing values - education: Actual=5, Expected=5 | PASS
+Missing values - occupation: Actual=1843, Expected=1843 | PASS
+Missing values - native-country: Actual=583, Expected=583 | PASS
+Duplicate rows: Actual=27, Expected=27 | PASS
+Negative ages: Actual=1, Expected=1 | PASS
+Age above 100: Actual=1, Expected=1 | PASS
+Negative working hours: Actual=1, Expected=1 | PASS
+Sex value - 'MALE': Actual=1, Expected=1 | PASS
+Sex value - 'female ': Actual=1, Expected=1 | PASS
+
+RESULT: 13/13 checks passed
+All Adult dataset verification checks passed!

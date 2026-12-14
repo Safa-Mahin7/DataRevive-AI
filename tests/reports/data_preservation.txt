@@ -1,0 +1,10 @@
+
+--- DATA PRESERVATION BASELINE ---
+Original row count: PASS
+PassengerId uniqueness: PASS
+Survived contains only 0 and 1: PASS
+Pclass contains only 1, 2 and 3: PASS
+No negative fares: PASS
+Original dataset has no duplicate rows: PASS
+
+RESULT: 6/6 checks passed

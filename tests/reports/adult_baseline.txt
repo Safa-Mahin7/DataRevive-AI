@@ -1,0 +1,58 @@
+
+--- ADULT CENSUS DATASET BASELINE ---
+Shape: (32561, 15)
+
+--- FIRST 5 ROWS ---
+   age         workclass  fnlwgt  ... hours-per-week  native-country income
+0   39         State-gov   77516  ...             40   United-States  <=50K
+1   50  Self-emp-not-inc   83311  ...             13   United-States  <=50K
+2   38           Private  215646  ...             40   United-States  <=50K
+3   53           Private  234721  ...             40   United-States  <=50K
+4   28           Private  338409  ...             40            Cuba  <=50K
+
+[5 rows x 15 columns]
+
+--- DATA TYPES ---
+age                int64
+workclass         object
+fnlwgt             int64
+education         object
+education-num      int64
+marital-status    object
+occupation        object
+relationship      object
+race              object
+sex               object
+capital-gain       int64
+capital-loss       int64
+hours-per-week     int64
+native-country    object
+income            object
+dtype: object
+
+--- MISSING VALUES ---
+age                  0
+workclass         1836
+fnlwgt               0
+education            0
+education-num        0
+marital-status       0
+occupation        1843
+relationship         0
+race                 0
+sex                  0
+capital-gain         0
+capital-loss         0
+hours-per-week       0
+native-country     583
+income               0
+dtype: int64
+
+--- DUPLICATE ROWS ---
+24
+
+--- TARGET DISTRIBUTION ---
+income
+<=50K    24720
+>50K      7841
+Name: count, dtype: int64

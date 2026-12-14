@@ -1,0 +1,35 @@
+﻿DATAREVIVE AI - ML EVALUATION PROTOCOL
+
+Dataset: Titanic train.csv
+
+1. Target column
+   Survived
+
+2. Input features
+   All eligible columns except Survived.
+   PassengerId should not be used as a predictive feature.
+
+3. Data splitting
+   Training: 80%
+   Validation: 20%
+   random_state: 42
+   stratify: Survived
+
+4. Evaluation metrics
+   Accuracy
+   Precision
+   Recall
+   F1-score
+
+5. Data leakage prevention
+   Fit preprocessing only on training data.
+   Apply the fitted transformations to validation data.
+   Never include Survived in input features.
+
+6. Comparison
+   Evaluate original and cleaned datasets using
+   the same validation split and metrics.
+
+7. Important
+   Accuracy improvement is not guaranteed.
+   Record actual results without fabricating improvements.
