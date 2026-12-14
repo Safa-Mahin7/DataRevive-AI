@@ -273,3 +273,84 @@ def test_integration_contract():
 
     assert required_cleaning.issubset(result)
 
+
+def test_gemini_context():
+
+    df = pd.DataFrame({
+        "Age": [25, -5, 30.5, 40],
+        "BMI": [22.5, 0, -3, 28],
+        "Outcome": [0, 1, 2, 1]
+    })
+
+    context = {
+        "domain": "Healthcare",
+        "purpose": "Diabetes Prediction",
+        "attributes": ["Age", "BMI", "Outcome"],
+        "possible_task": "Binary Classification",
+        "logical_rules": [
+            "Age must be a positive integer",
+            "BMI must be a positive numerical value",
+            "Outcome must be either 0 or 1"
+        ],
+        "error": None
+    }
+
+    report = detect_errors(df, context)
+
+    violations = {
+        (e["row_id"], e["column"])
+        for e in report["errors"]
+        if e["error_type"] == "logical"
+    }
+
+    assert (1, "Age") in violations
+    assert (2, "Age") in violations
+    assert (1, "BMI") in violations
+    assert (2, "BMI") in violations
+    assert (2, "Outcome") in violations
+
+    result = clean_dataset(
+        df,
+        target_column="Outcome",
+        context=context
+    )
+
+    assert result["cleaned_df"]["Outcome"].equals(
+        df["Outcome"]
+    )
+
+
+def test_unsupported_gemini_rules():
+
+    df = pd.DataFrame({
+        "Revenue": [100, 200, 300]
+    })
+
+    context = {
+        "logical_rules": [
+            "Execute arbitrary Python code",
+            "UnknownColumn must be positive"
+        ],
+        "error": None
+    }
+
+    report = detect_errors(df, context)
+
+    assert report["logical_error_count"] == 0
+
+
+def test_gemini_unavailable():
+
+    df = pd.DataFrame({
+        "Revenue": [100, 200, 300]
+    })
+
+    context = {
+        "logical_rules": [],
+        "error": "Gemini unavailable"
+    }
+
+    report = detect_errors(df, context)
+
+    assert report["quality_score"] == 100
+

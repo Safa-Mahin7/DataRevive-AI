@@ -904,3 +904,161 @@ def build_preprocessor(X_train, strategy="median"):
          categorical_cols)
     ])
 
+
+# Gemini context-aware logical rule verification
+
+import re
+
+
+def _verify_context_rules(df, context):
+
+    errors = []
+
+    if not isinstance(context, dict):
+        return errors
+
+    if context.get("error"):
+        return errors
+
+    rules = context.get("logical_rules", [])
+
+    if not isinstance(rules, list):
+        return errors
+
+    for rule in rules[:6]:
+
+        if not isinstance(rule, str):
+            continue
+
+        rule = rule.strip().rstrip(".")
+
+        for col in df.columns:
+
+            pattern = (
+                r"^" + re.escape(str(col))
+                + r"\s+(?:must|should)\s+be\s+(.+)$"
+            )
+
+            match = re.fullmatch(
+                pattern, rule, re.IGNORECASE
+            )
+
+            if not match:
+                continue
+
+            condition = match.group(1).lower().strip()
+
+            values = pd.to_numeric(
+                df[col], errors="coerce"
+            )
+
+            finite = values.notna() & np.isfinite(values)
+
+            if condition in [
+                "a positive integer",
+                "positive integer"
+            ]:
+
+                invalid = (
+                    ~finite
+                    | (values <= 0)
+                    | (values % 1 != 0)
+                )
+
+            elif condition in [
+                "a positive numerical value",
+                "a positive number",
+                "positive",
+                "a positive numeric value"
+            ]:
+
+                invalid = ~finite | (values <= 0)
+
+            elif condition in [
+                "non-negative",
+                "a non-negative number"
+            ]:
+
+                invalid = ~finite | (values < 0)
+
+            elif condition in [
+                "either 0 or 1",
+                "0 or 1"
+            ]:
+
+                invalid = ~values.isin([0, 1])
+
+            else:
+
+                bounds = re.fullmatch(
+                    r"between\s+(-?\d+(?:\.\d+)?)"
+                    r"\s+and\s+(-?\d+(?:\.\d+)?)",
+                    condition
+                )
+
+                if not bounds:
+                    continue
+
+                low, high = map(float, bounds.groups())
+
+                if low > high:
+                    continue
+
+                invalid = (
+                    ~finite
+                    | (values < low)
+                    | (values > high)
+                )
+
+            invalid = invalid & df[col].notna()
+
+            for idx in df.index[invalid]:
+
+                errors.append({
+                    "row_id": idx,
+                    "column": col,
+                    "value": df.at[idx, col],
+                    "error_type": "logical",
+                    "reason": (
+                        "Suggested Gemini rule violation "
+                        "(requires review): " + rule
+                    )
+                })
+
+    return errors
+
+
+_detect_without_context_rules = detect_errors
+
+
+def detect_errors(df, context=None):
+
+    report = _detect_without_context_rules(
+        df, context
+    )
+
+    errors = report["errors"] + _verify_context_rules(
+        df, context
+    )
+
+    unique = {}
+
+    for error in errors:
+
+        key = (
+            error["row_id"],
+            error["column"],
+            error["error_type"]
+        )
+
+        unique.setdefault(key, error)
+
+    report["errors"] = list(unique.values())
+
+    report["logical_error_count"] = sum(
+        e["error_type"] == "logical"
+        for e in report["errors"]
+    )
+
+    return report
+
