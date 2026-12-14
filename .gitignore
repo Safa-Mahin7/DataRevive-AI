@@ -221,3 +221,16 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project-specific exclusions
+venv/
+.venv/
+.env
+.env.*
+!.env.example
+kaggle.json
+.streamlit/secrets.toml
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store

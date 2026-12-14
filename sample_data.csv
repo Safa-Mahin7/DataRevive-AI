@@ -1,0 +1,11 @@
+ID,Name,Age,Salary,Department,Performance
+1,Rahul,25,35000,IT,Good
+2,Priya,28,45000,HR,Good
+3,Amit,,40000,IT,Average
+4,Sneha,30,,Finance,Good
+5,Ravi,150,50000,IT,Poor
+6,Anjali,26,42000,HR,Good
+6,Anjali,26,42000,HR,Good
+7,Kiran,29,38000,it,Average
+8,Divya,27,900000,Finance,Poor
+9,Arjun,32,55000,IT,Good
