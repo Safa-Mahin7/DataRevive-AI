@@ -579,7 +579,7 @@ elif page == "Data Quality":
 
                         result = detect_errors(
                             df.copy(deep=True),
-                            context=None
+                            context=st.session_state.get("ai_context")
                         )
 
                     st.session_state[
@@ -771,7 +771,7 @@ elif page == "Smart Cleaning":
                         df.copy(deep=True),
                         strategy=strategy,
                         target_column=None,
-                        context=None
+                        context=st.session_state.get("ai_context")
                     )
 
                 st.session_state[
@@ -1093,7 +1093,7 @@ elif page == "ML Optimization":
                             target_accuracy=(
                                 desired_accuracy / 100
                             ),
-                            context=None
+                            context=st.session_state.get("ai_context")
                         )
 
                     if result.get("error"):

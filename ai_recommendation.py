@@ -70,10 +70,45 @@ def understand_dataset(metadata):
         out["error"] = "Gemini disabled or key missing. Showing local metadata."
     else:
         try:
-            out.update(_gemini("Infer domain, purpose and possible ML task. Use Unknown when uncertain. "
-                                "Suggest only plausible constraints in plain English for human review. "
-                                "No code. Never assume a rule has been verified.", data,
-                                dict(domain=str, purpose=str, possible_task=str, logical_rules=list)))
+            out.update(_gemini(
+    "Infer domain, purpose and possible ML task. "
+    "Use Unknown when uncertain. "
+
+    "Suggest only plausible numerical logical rules "
+    "for human review. "
+
+    "Use exact column names from the provided metadata. "
+    "Do not add words to column names or rename them. "
+
+    "Each logical rule must strictly follow one of "
+    "these supported formats: "
+
+    "<column> must be a positive integer; "
+    "<column> must be a positive number; "
+    "<column> must be non-negative; "
+    "<column> must be either 0 or 1; "
+    "<column> must be between <minimum> and <maximum>. "
+
+    "Replace placeholders with actual column names "
+    "and numerical bounds. "
+
+    "Return each rule as a separate string. "
+    "Do not use alternative wording. "
+    "Generate at most six relevant rules. "
+    "Skip rules when uncertain. "
+    "Do not invent constraints or column names. "
+    "No executable code. "
+    "Never assume a rule has been verified.",
+
+    data,
+
+    dict(
+        domain=str,
+        purpose=str,
+        possible_task=str,
+        logical_rules=list
+    )
+))
         except Exception:
             out["error"] = "Gemini unavailable or invalid response. Showing local metadata."
     return out
