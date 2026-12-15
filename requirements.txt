@@ -8,3 +8,5 @@ kaggle
 python-dotenv
 pytest
 six
+supabase==2.34.1
+httpx==0.28.1

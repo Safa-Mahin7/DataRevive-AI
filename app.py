@@ -109,9 +109,84 @@ def format_percentage(value):
     return f"{value * 100:.2f}%"
 
 
+def clear_ml_results():
+    for key in ("ml_result", "ml_config", "optimized_cleaning_result",
+                "optimization_export_error", "recommendation_result",
+                "recommendation_config"):
+        st.session_state.pop(key, None)
+
+
+def clear_analysis_results():
+    clear_ml_results()
+    for key in ("detection_result", "cleaning_result", "cleaning_config"):
+        st.session_state.pop(key, None)
+
+
+def create_strategy_export(df, target_column, strategy, context=None):
+    """Separate full-dataset recovery; never used to calculate ML test metrics."""
+    from cleaning import clean_dataset
+
+    if target_column not in df.columns:
+        raise ValueError("A valid target column is required.")
+    result = clean_dataset(
+        df.copy(deep=True), strategy=strategy,
+        target_column=target_column, context=context
+    )
+    cleaned = result["cleaned_df"]
+    expected = df.loc[cleaned.index, target_column]
+    pd.testing.assert_series_equal(
+        cleaned[target_column], expected, check_dtype=False
+    )
+    return result
+
+
+def show_optimized_export(result, prefix):
+    if result is None:
+        return
+    cleaned = result["cleaned_df"]
+    st.subheader("Best-strategy cleaned export")
+    st.caption(
+        "A separate recovery pass on the full uploaded dataset using the "
+        "winning imputation strategy. This CSV was not used to calculate "
+        "held-out test scores. Do not reuse the displayed scores as an "
+        "independent evaluation of this exported file."
+    )
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Cleaned rows", len(cleaned))
+    c2.metric("Quality before", f"{result['quality_before']:.2f}%")
+    c3.metric("Quality after", f"{result['quality_after']:.2f}%")
+    st.caption(
+        f"Applied strategy: {result['strategy'].upper()} | "
+        f"Review entries: {len(result.get('uncertain_errors', []))}"
+    )
+    st.dataframe(cleaned, use_container_width=True)
+    st.download_button(
+        "Download Best-Strategy Cleaned CSV",
+        data=cleaned.to_csv(index=False),
+        file_name="optimized_dataset.csv",
+        mime="text/csv",
+        key=f"{prefix}_optimized_download"
+    )
+    for field, label, filename in [
+        ("corrections", "Download Optimization Correction History", "optimized_corrections.csv"),
+        ("uncertain_errors", "Download Optimization Manual Review", "optimized_manual_review.csv")
+    ]:
+        entries = result.get(field, [])
+        if entries:
+            st.download_button(
+                label, pd.DataFrame(entries).to_csv(index=False),
+                file_name=filename, mime="text/csv",
+                key=f"{prefix}_{field}_download"
+            )
+
+
 # ==========================================
 # SIDEBAR
 # ==========================================
+
+# DATAREVIVE AUTH GATE
+from auth_ui import require_auth
+require_auth()
 
 with st.sidebar:
 
@@ -199,14 +274,12 @@ if page == "Home":
                     or not previous_df.equals(df)
                 ):
 
-                    for key in [
-                        "cleaning_result",
-                        "ml_result",
-                        "ml_config",
-                        "detection_result",
-                        "ai_context",
-                        "recommendation_result"
-                    ]:
+                    clear_analysis_results()
+                    for key in ("ai_context", "ai_context_inputs", "ml_preferences",
+                                "ai_preferences", "smart_preferences",
+                                "ml_target", "ml_algorithm", "ml_goal",
+                                "smart_strategy", "smart_target",
+                                "ai_purpose", "ai_target"):
                         st.session_state.pop(key, None)
 
                 st.session_state["original_df"] = df
@@ -704,12 +777,34 @@ elif page == "Smart Cleaning":
             "KNN Imputation": "knn"
         }
 
+        smart_preferences = st.session_state.get("smart_preferences", {})
+        strategy_labels = list(strategy_options)
         selected_strategy = st.selectbox(
             "Select missing value recovery strategy",
-            list(strategy_options.keys())
+            strategy_labels,
+            index=strategy_labels.index(smart_preferences.get("strategy", strategy_labels[0])),
+            key="smart_strategy"
         )
 
         strategy = strategy_options[selected_strategy]
+        protection_options = [None] + df.columns.tolist()
+        ml_target = (st.session_state.get("ml_preferences") or (None,))[0]
+        ai_target = (st.session_state.get("ai_preferences") or ("", None))[1]
+        prior_target = smart_preferences.get("target", ml_target or ai_target)
+        protected_target = st.selectbox(
+            "Protect target column (optional)",
+            protection_options,
+            index=protection_options.index(prior_target) if prior_target in protection_options else 0,
+            format_func=lambda value: "No target column" if value is None else str(value),
+            key="smart_target",
+            help="Protected labels are not imputed or corrected."
+        )
+        st.session_state["smart_preferences"] = {
+            "strategy": selected_strategy, "target": protected_target
+        }
+        if st.session_state.get("cleaning_config") not in (None, (strategy, protected_target)):
+            st.session_state.pop("cleaning_result", None)
+            st.session_state.pop("cleaning_config", None)
 
         descriptions = {
             "median": (
@@ -770,13 +865,12 @@ elif page == "Smart Cleaning":
                     result = clean_dataset(
                         df.copy(deep=True),
                         strategy=strategy,
-                        target_column=None,
+                        target_column=protected_target,
                         context=st.session_state.get("ai_context")
                     )
 
-                st.session_state[
-                    "cleaning_result"
-                ] = result
+                st.session_state["cleaning_result"] = result
+                st.session_state["cleaning_config"] = (strategy, protected_target)
 
                 st.success(
                     "Cleaning completed successfully!"
@@ -809,6 +903,8 @@ elif page == "Smart Cleaning":
                 "Applied strategy: "
                 + str(result.get("strategy", "Unknown"))
             )
+            st.caption(f"Protected target: {protected_target or 'None'}")
+            st.caption("Quality scores reflect implemented checks, not verified correctness of recovered values.")
 
             before = result["quality_before"]
             after = result["quality_after"]
@@ -950,14 +1046,17 @@ elif page == "ML Optimization":
         )
 
         col1, col2 = st.columns(2)
+        previous = st.session_state.get("ml_preferences", (None, "random_forest", 90))
+        columns = df.columns.tolist()
 
         with col1:
 
             target_column = st.selectbox(
                 "Select Target Column",
-                df.columns.tolist(),
-                index=None,
-                placeholder="Choose prediction column"
+                columns,
+                index=columns.index(previous[0]) if previous[0] in columns else None,
+                placeholder="Choose prediction column",
+                key="ml_target"
             )
 
         with col2:
@@ -970,22 +1069,25 @@ elif page == "ML Optimization":
 
             selected_algorithm = st.selectbox(
                 "Select ML Algorithm",
-                list(algorithms.keys())
+                list(algorithms.keys()),
+                index=list(algorithms.values()).index(previous[1]) if previous[1] in algorithms.values() else 0,
+                key="ml_algorithm"
             )
 
             algorithm = algorithms[selected_algorithm]
 
         desired_accuracy = st.slider(
             "Desired Accuracy (%)",
-            min_value=50,
+            min_value=1,
             max_value=100,
-            value=90,
-            step=1
+            value=previous[2],
+            step=1,
+            key="ml_goal"
         )
 
         st.caption(
-            "The desired accuracy is a goal, "
-            "not a guaranteed result."
+            "The desired accuracy is a goal, not a guaranteed result. "
+            "Use raw data for evaluation and remove identifiers or target-derived features first."
         )
 
         st.divider()
@@ -1054,14 +1156,17 @@ elif page == "ML Optimization":
             desired_accuracy
         )
 
+        st.session_state["ml_preferences"] = current_config
+        if st.session_state.get("ml_config") not in (None, current_config):
+            clear_ml_results()
+
         if st.button(
             "Start ML Optimization",
             type="primary",
             use_container_width=True
         ):
 
-            st.session_state.pop("ml_result", None)
-            st.session_state.pop("ml_config", None)
+            clear_ml_results()
 
             if target_column is None:
 
@@ -1096,23 +1201,23 @@ elif page == "ML Optimization":
                             context=st.session_state.get("ai_context")
                         )
 
+                    # Preserve structured failures: insufficient samples can
+                    # legitimately trigger external dataset discovery.
+                    st.session_state["ml_result"] = result
+                    st.session_state["ml_config"] = current_config
+
                     if result.get("error"):
-
                         st.error(result["error"])
-
                     else:
-
-                        st.session_state[
-                            "ml_result"
-                        ] = result
-
-                        st.session_state[
-                            "ml_config"
-                        ] = current_config
-
-                        st.success(
-                            "Optimization completed!"
-                        )
+                        st.success("Optimization completed!")
+                        try:
+                            with st.spinner("Preparing best-strategy cleaned CSV..."):
+                                st.session_state["optimized_cleaning_result"] = create_strategy_export(
+                                    df, target_column, result["best_strategy"],
+                                    st.session_state.get("ai_context")
+                                )
+                        except Exception as export_error:
+                            st.session_state["optimization_export_error"] = str(export_error)
 
                 except ModuleNotFoundError as e:
 
@@ -1131,6 +1236,7 @@ elif page == "ML Optimization":
             "ml_result" in st.session_state
             and st.session_state.get("ml_config")
             == current_config
+            and not st.session_state["ml_result"].get("error")
         ):
 
             result = st.session_state["ml_result"]
@@ -1196,6 +1302,11 @@ elif page == "ML Optimization":
                     result.get("best_f1")
                 )
             )
+
+            st.subheader("Validation Precision and Recall")
+            p1, p2 = st.columns(2)
+            p1.metric("Macro Precision", format_percentage(result.get("precision")))
+            p2.metric("Macro Recall", format_percentage(result.get("recall")))
 
             st.subheader("Final Test Performance")
 
@@ -1317,6 +1428,21 @@ elif page == "ML Optimization":
                     "Visit the Dataset Recommendations page."
                 )
 
+            if st.session_state.get("optimization_export_error"):
+                st.warning("The selected strategy was evaluated, but CSV recovery failed: "
+                           + st.session_state["optimization_export_error"])
+            show_optimized_export(st.session_state.get("optimized_cleaning_result"), "ml")
+
+        if st.session_state.get("ml_config") == current_config:
+            failed = st.session_state.get("ml_result", {})
+            if failed.get("error"):
+                st.warning("ML evaluation unavailable: " + str(failed["error"]))
+                for limitation in failed.get("limitations", []):
+                    st.write(f"• {limitation}")
+                if failed.get("recommend_external_data"):
+                    st.info("Open Dataset Recommendations to discover additional data.")
+                st.caption("Smart Cleaning is still available without a target column.")
+
 
 # ==========================================
 # DATASET RECOMMENDATIONS
@@ -1353,8 +1479,11 @@ elif page == "Dataset Recommendations":
             int(df.isna().sum().sum())
         )
 
+        ai_preferences = st.session_state.get("ai_preferences", ("", None))
         purpose = st.text_area(
             "Dataset Purpose (Optional)",
+            value=ai_preferences[0],
+            key="ai_purpose",
             placeholder=(
                 "Example: Predict employee performance "
                 "using demographic and employment data."
@@ -1366,10 +1495,13 @@ elif page == "Dataset Recommendations":
         target_column = st.selectbox(
             "Target Column (Optional)",
             target_options,
+            index=target_options.index(ai_preferences[1]) if ai_preferences[1] in target_options else 0,
             format_func=lambda x: (
                 "Not selected" if x is None else x
-            )
+            ),
+            key="ai_target"
         )
+        st.session_state["ai_preferences"] = (purpose, target_column)
 
         metadata = {
             "columns": df.columns.tolist(),
@@ -1383,6 +1515,7 @@ elif page == "Dataset Recommendations":
         st.divider()
 
         st.subheader("AI Dataset Understanding")
+        st.caption("Live analysis sends filtered column metadata and your entered purpose to Gemini. Do not enter personal or confidential information.")
 
         if st.button(
             "Analyze Dataset with Gemini",
@@ -1390,8 +1523,8 @@ elif page == "Dataset Recommendations":
             use_container_width=True
         ):
 
-            st.session_state.pop("ai_context", None)
-            st.session_state.pop("recommendation_result", None)
+            # Keep previously successful context if a live refresh fails.
+            previous_context = st.session_state.get("ai_context")
 
             try:
 
@@ -1409,7 +1542,11 @@ elif page == "Dataset Recommendations":
 
                 else:
 
+                    if result != previous_context:
+                        clear_analysis_results()
+                        st.info("AI context updated. Rerun detection, cleaning and ML optimization for refreshed results.")
                     st.session_state["ai_context"] = result
+                    st.session_state["ai_context_inputs"] = (purpose, target_column)
 
                     st.success(
                         "AI dataset analysis completed!"
@@ -1429,6 +1566,8 @@ elif page == "Dataset Recommendations":
         if "ai_context" in st.session_state:
 
             context = st.session_state["ai_context"]
+            if st.session_state.get("ai_context_inputs") != (purpose, target_column):
+                st.caption("Showing the last successful AI analysis. Click Analyze to refresh it with the current inputs.")
 
             c1, c2 = st.columns(2)
 
@@ -1492,14 +1631,19 @@ elif page == "Dataset Recommendations":
 
         elif not ml_result.get("recommend_external_data"):
 
-            st.success(
-                "The optimization engine has not identified "
-                "a need for external datasets."
-            )
+            if ml_result.get("error"):
+                st.warning("ML evaluation unavailable: " + str(ml_result["error"]))
+            else:
+                st.info("The implemented ML checks have not identified a need for additional datasets.")
 
         else:
 
             limitations = ml_result.get("limitations", [])
+            config = st.session_state.get("ml_config") or (None, None, None)
+            search_config = (purpose, config[0] or target_column)
+            if st.session_state.get("recommendation_config") != search_config:
+                st.session_state.pop("recommendation_result", None)
+                st.session_state.pop("recommendation_config", None)
 
             st.warning(
                 "The optimization engine has identified "
@@ -1546,9 +1690,8 @@ elif page == "Dataset Recommendations":
 
                     else:
 
-                        st.session_state[
-                            "recommendation_result"
-                        ] = result
+                        st.session_state["recommendation_result"] = result
+                        st.session_state["recommendation_config"] = search_config
 
                 except ModuleNotFoundError as e:
 
@@ -1588,7 +1731,7 @@ elif page == "Dataset Recommendations":
                             )
 
                             st.metric(
-                                "Relevance Score",
+                                "Metadata Similarity",
                                 f"{dataset.get('relevance_score', 0):.2f}%"
                             )
 
@@ -1616,9 +1759,8 @@ elif page == "Dataset Recommendations":
                     )
 
             st.caption(
-                "External datasets are recommendations only. "
-                "They are not automatically merged with "
-                "the original dataset."
+                "Similarity is textual relevance, not compatibility or predicted accuracy. "
+                "Verify the columns, labels and license. External datasets are not automatically merged."
             )
 
 
@@ -1836,7 +1978,7 @@ elif page == "Export Results":
 
         st.subheader("6. ML Performance Report")
 
-        if ml_result is not None:
+        if ml_result is not None and not ml_result.get("error"):
 
             ml_config = st.session_state.get(
                 "ml_config", (None, None, None)
@@ -1867,6 +2009,12 @@ elif page == "Export Results":
                     format_percentage(
                         ml_result.get("best_f1")
                     ),
+
+                "Validation Macro Precision (%)":
+                    format_percentage(ml_result.get("precision")),
+
+                "Validation Macro Recall (%)":
+                    format_percentage(ml_result.get("recall")),
 
                 "Final Test Accuracy (%)":
                     format_percentage(
@@ -1930,10 +2078,31 @@ elif page == "Export Results":
 
         else:
 
-            st.info(
-                "Complete ML Optimization to "
-                "generate the performance report."
+            if ml_result is not None and ml_result.get("error"):
+                st.warning("ML performance report unavailable: " + str(ml_result["error"]))
+            else:
+                st.info("Complete ML Optimization to generate the performance report.")
+
+        st.subheader("7. Best-Strategy Dataset")
+        optimized = st.session_state.get("optimized_cleaning_result")
+        if optimized is not None:
+            config = st.session_state.get("ml_config", (None, None, None))
+            st.caption(f"Optimization target: {config[0]} | Algorithm: {config[1]}")
+            show_optimized_export(optimized, "reports")
+        else:
+            st.info("Run a successful ML optimization to prepare this dataset.")
+
+        st.subheader("8. External Dataset Recommendations")
+        discovery = st.session_state.get("recommendation_result") or {}
+        if discovery.get("recommendations"):
+            st.download_button(
+                "Download Dataset Recommendations",
+                pd.DataFrame(discovery["recommendations"]).to_csv(index=False),
+                file_name="dataset_recommendations.csv",
+                mime="text/csv"
             )
+        else:
+            st.info("No external dataset recommendations to export yet.")
 
         st.divider()
 
