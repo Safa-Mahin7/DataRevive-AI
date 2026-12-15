@@ -2,7 +2,7 @@ import streamlit as st
 from auth import (
     login_user, register_user, verify_email, reset_password,
     complete_password_reset, is_authenticated, logout_user,
-    google_login_url, handle_oauth_return
+    google_login_url, handle_oauth_return, auth_browser_ready, browser_setup_url
 )
 
 
@@ -21,6 +21,12 @@ def show_auth_page():
     left, center, right = st.columns([1, 2, 1])
     with center:
         st.subheader("Sign in to DataRevive")
+        if not auth_browser_ready():
+            try:
+                st.link_button("Continue to secure sign-in", browser_setup_url())
+            except Exception:
+                st.error("Local sign-in service unavailable. Check port 8765.")
+            return
         try:
             st.link_button("Continue with Google", google_login_url(),
                            use_container_width=True)

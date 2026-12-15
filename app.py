@@ -1,2113 +1,1137 @@
+from __future__ import annotations
 
-import streamlit as st
+import hashlib
+import base64
+import importlib
+import json
+import math
+import os
+import re
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
 import pandas as pd
-import numpy as np
-import plotly.express as px
-
-
-# ==========================================
-# PAGE CONFIGURATION
-# ==========================================
-
-st.set_page_config(
-    page_title="DataRevive AI",
-    page_icon="🧠",
-    layout="wide",
-    initial_sidebar_state="expanded"
+import streamlit as st
+from dotenv import load_dotenv
+from auth import (
+    login_user, register_user, verify_email, reset_password,
+    complete_password_reset, is_authenticated, logout_user,
+    google_login_url, handle_oauth_return, auth_browser_ready, browser_setup_url
 )
 
-# ==========================================
-# PROFESSIONAL UI STYLING
-# ==========================================
+ROOT = Path(__file__).resolve().parent
+ASSETS = ROOT / "assets"
+COMPONENTS = ROOT / "components"
+load_dotenv(ROOT / ".env", override=False)
 
-st.markdown("""
-<style>
+st.set_page_config(
+    page_title="DataRevive AI — Data Recovery Workspace",
+    page_icon=str(ASSETS / "crystal-mark.svg"),
+    layout="wide",
+    initial_sidebar_state="expanded",
+    menu_items={"About": "DataRevive AI · Target-Driven Intelligent Data Cleaning and Recovery Engine"},
+)
 
-    .block-container {
-        padding-top: 2.5rem;
-        padding-bottom: 2rem;
-        max-width: 1400px;
+NAV_ITEMS = [
+    ("Home", "⌂"),
+    ("Dataset Overview", "▤"),
+    ("Data Quality", "⌕"),
+    ("Smart Cleaning", "✳"),
+    ("ML Optimization", "⌁"),
+    ("Dataset Recommendations", "◈"),
+    ("Export Results", "⇩"),
+]
+
+# Optional teammate modules. These are adapters only; all algorithms remain external.
+BACKENDS: dict[str, Any] = {}
+BACKEND_IMPORT_ERRORS: dict[str, str] = {}
+for module_name in ("cleaning", "ml_engine", "ai_recommendation"):
+    try:
+        BACKENDS[module_name] = importlib.import_module(module_name)
+    except Exception as exc:  # a missing/incomplete backend must never block the frontend
+        BACKEND_IMPORT_ERRORS[module_name] = str(exc)
+
+
+def init_state() -> None:
+    defaults = {
+        "route": "landing",
+        "workspace_page": "Home",
+        "main_navigation": "Home",
+        "demo_mode": False,
+        "user": None,
+        "current_df": None,
+        "active_version": 0,
+        "active_clean_strategy": None,
+        "applied_clean_report": None,
+        "original_df": None,
+        "cleaned_df": None,
+        "dataset_name": None,
+        "dataset_source_bytes": None,
+        "detect_result": None,
+        "clean_result": None,
+        "understanding_result": None,
+        "ai_context": None,
+        "recommendation_result": None,
+        "ml_result": None,
+        "last_backend_error": None,
+        "auth_notice": None,
+        "auth_mode": "login",
     }
-
-    h1 {
-        color: #22D3EE !important;
-        font-weight: 800 !important;
-        letter-spacing: -1px;
-    }
-
-    h2, h3 {
-        font-weight: 600 !important;
-    }
-
-    [data-testid="stSidebar"] {
-        background-color: #111827;
-        border-right: 1px solid #263449;
-    }
-
-    [data-testid="stMetric"] {
-        background: linear-gradient(
-            135deg, #162033, #1E293B
-        );
-        border: 1px solid #334155;
-        border-radius: 14px;
-        padding: 18px;
-    }
-
-    [data-testid="stMetricValue"] {
-        color: #22D3EE;
-        font-weight: 700;
-    }
-
-    .stButton > button[kind="primary"] {
-        background: linear-gradient(
-            90deg, #0891B2, #2563EB
-        );
-        color: white;
-        border: none;
-        border-radius: 10px;
-        font-weight: 600;
-        min-height: 45px;
-    }
-
-    .stDownloadButton > button {
-        border-radius: 10px;
-        border: 1px solid #0891B2;
-        font-weight: 600;
-    }
-
-    [data-testid="stFileUploaderDropzone"] {
-        border: 2px dashed #0891B2;
-        border-radius: 15px;
-        padding: 20px;
-    }
-
-    [data-testid="stDataFrame"] {
-        border: 1px solid #334155;
-        border-radius: 10px;
-    }
-
-    .stTabs [data-baseweb="tab"] {
-        font-weight: 600;
-    }
-
-    hr {
-        border-color: #334155;
-    }
-
-</style>
-""", unsafe_allow_html=True)
+    for key, value in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = value
 
 
+handle_oauth_return()
+was_authenticated = st.session_state.get("authenticated", False)
+if is_authenticated():
+    st.session_state["route"] = "workspace"
+    st.session_state["user"] = {"id": st.session_state["user_id"], "email": st.session_state["user_email"]}
+    st.session_state["demo_mode"] = False
+elif was_authenticated:
+    st.session_state.clear()
+    st.session_state["auth_notice"] = "Your session expired or was signed out. Sign in again."
+    st.session_state["route"] = "login"
+init_state()
 
-# ==========================================
-# HELPER FUNCTIONS
-# ==========================================
 
-def format_percentage(value):
-    if value is None:
-        return "N/A"
-    return f"{value * 100:.2f}%"
-
-
-def clear_ml_results():
-    for key in ("ml_result", "ml_config", "optimized_cleaning_result",
-                "optimization_export_error", "recommendation_result",
-                "recommendation_config"):
+def clear_dataset_results():
+    for key in list(st.session_state):
+        if key.startswith("ml_") and key != "ml_finalized_datasets":
+            st.session_state.pop(key, None)
+    for key in ("detect_result", "clean_result", "understanding_result", "ai_context",
+                "recommendation_result", "ml_result", "last_backend_error", "cleaned_df",
+                "clean_target", "quality_filter_column", "quality_filter_values", "discovery_purpose"):
         st.session_state.pop(key, None)
+    init_state()
+    st.session_state.update(active_version=0, active_clean_strategy=None, applied_clean_report=None)
 
 
-def clear_analysis_results():
-    clear_ml_results()
-    for key in ("detection_result", "cleaning_result", "cleaning_config"):
-        st.session_state.pop(key, None)
-
-
-def create_strategy_export(df, target_column, strategy, context=None):
-    """Separate full-dataset recovery; never used to calculate ML test metrics."""
-    from cleaning import clean_dataset
-
-    if target_column not in df.columns:
-        raise ValueError("A valid target column is required.")
-    result = clean_dataset(
-        df.copy(deep=True), strategy=strategy,
-        target_column=target_column, context=context
-    )
-    cleaned = result["cleaned_df"]
-    expected = df.loc[cleaned.index, target_column]
-    pd.testing.assert_series_equal(
-        cleaned[target_column], expected, check_dtype=False
-    )
-    return result
-
-
-def show_optimized_export(result, prefix):
-    if result is None:
+def activate_dataset(restore=False, go_ml=False):
+    s = st.session_state
+    source = s.original_df if restore else s.cleaned_df
+    if not isinstance(source, pd.DataFrame):
         return
-    cleaned = result["cleaned_df"]
-    st.subheader("Best-strategy cleaned export")
-    st.caption(
-        "A separate recovery pass on the full uploaded dataset using the "
-        "winning imputation strategy. This CSV was not used to calculate "
-        "held-out test scores. Do not reuse the displayed scores as an "
-        "independent evaluation of this exported file."
+    selection = s.get("ml_selection", {}).copy()
+    strategy = None if restore else s.get("ml_cleaning_strategy")
+    report = None if restore else s.get("clean_result")
+    version = 0 if restore else s.active_version + 1
+    for key in list(s):
+        if key.startswith("ml_") and key != "ml_finalized_datasets":
+            s.pop(key, None)
+    for key in ("detect_result", "clean_result", "cleaned_df", "recommendation_result",
+                "understanding_result", "ai_context", "last_backend_error", "quality_filter_column",
+                "quality_filter_values", "discovery_purpose"):
+        s.pop(key, None)
+    init_state()
+    s.update(current_df=source.copy(deep=True), active_version=version,
+             active_clean_strategy=strategy, applied_clean_report=report,
+             ml_selection=selection, ml_cleaning_strategy=strategy)
+    if go_ml:
+        s.navigation_request = "ML Optimization"
+    st.rerun()
+
+
+def css() -> str:
+    try:
+        return (COMPONENTS / "theme.css").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def install_theme(workspace: bool = False) -> None:
+    sidebar_css = "section[data-testid='stSidebar']{display:block!important;visibility:visible!important;}@media(max-width:760px){section[data-testid='stSidebar']{display:none!important;}}" if workspace else "section[data-testid='stSidebar']{display:none!important;}"
+    # st.html inserts style-only blocks into the app document; st.markdown sanitizes <style>.
+    extra_css = """.stFormSubmitButton>button{color:#071329!important;font-size:14px!important;font-weight:600!important}.stFormSubmitButton>button [data-testid='stMarkdownContainer'],.stFormSubmitButton>button p{color:#071329!important;font-size:14px!important}.st-key-landing_csv [data-testid='stFileUploaderDropzone'] button{height:58px!important;min-height:58px!important;width:245px!important;border-radius:999px!important;border:1px solid rgba(255,255,255,.96)!important;background:linear-gradient(110deg,#fff,#dff8ff)!important;color:#071329!important;font-size:0!important;box-shadow:0 5px 28px rgba(56,190,255,.23)!important}.st-key-landing_csv [data-testid='stFileUploaderDropzone'] button:before{content:'↥';font:600 18px Inter,sans-serif!important;margin-right:10px;color:#167bff}.st-key-landing_csv [data-testid='stFileUploaderDropzone'] button:after{content:'Upload CSV';font:600 15px Inter,sans-serif!important;color:#071329}@media(max-width:760px){.upload-card{justify-content:flex-start!important;padding-top:37px!important}.st-key-workspace_csv [data-testid='stFileUploaderDropzone'] button{position:absolute!important;left:50%!important;bottom:25px!important;transform:translateX(-50%)!important;margin:0!important}}"""
+    integration_css = """
+    .st-key-landing_upload_auth button{height:58px!important;min-height:58px!important;max-width:245px!important;border-radius:999px!important;background:linear-gradient(110deg,#fff,#dff8ff)!important;color:#071329!important;box-shadow:0 5px 28px rgba(56,190,255,.23)!important}
+    .st-key-mobile_logout{display:none!important}
+    @media(max-width:760px){.st-key-mobile_logout{display:block!important}}
+    """
+    button_fix_css = """
+[data-testid="stMainBlockContainer"] .stButton>button[kind="primary"],
+[data-testid="stMainBlockContainer"] .stFormSubmitButton>button,
+[data-testid="stMainBlockContainer"] .stDownloadButton>button,
+.stMainBlockContainer:has(.hero-copy) [data-testid="stFileUploaderDropzone"] button,
+.st-key-landing_csv [data-testid="stFileUploaderDropzone"] button,
+.st-key-workspace_csv [data-testid="stFileUploaderDropzone"] button {
+    background: linear-gradient(135deg, #1649a5, #087da4) !important;
+    color: #ffffff !important;
+    border: 1px solid #38bdf8 !important;
+    box-shadow: 0 4px 18px rgba(56,189,248,.20) !important;
+}
+
+[data-testid="stMainBlockContainer"] .stButton>button[kind="primary"] *,
+[data-testid="stMainBlockContainer"] .stFormSubmitButton>button *,
+[data-testid="stMainBlockContainer"] .stDownloadButton>button *,
+.stMainBlockContainer:has(.hero-copy) [data-testid="stFileUploaderDropzone"] button:before,
+.stMainBlockContainer:has(.hero-copy) [data-testid="stFileUploaderDropzone"] button:after,
+.st-key-landing_csv [data-testid="stFileUploaderDropzone"] button:before,
+.st-key-landing_csv [data-testid="stFileUploaderDropzone"] button:after,
+.st-key-workspace_csv [data-testid="stFileUploaderDropzone"] button:before,
+.st-key-workspace_csv [data-testid="stFileUploaderDropzone"] button:after {
+    color: #ffffff !important;
+}
+
+[data-testid="stMainBlockContainer"] .stButton>button[kind="primary"]:hover,
+[data-testid="stMainBlockContainer"] .stFormSubmitButton>button:hover,
+[data-testid="stMainBlockContainer"] .stDownloadButton>button:hover,
+[data-testid="stMainBlockContainer"] [data-testid="stFileUploaderDropzone"] button:hover {
+    filter: brightness(1.15);
+}
+
+[data-testid="stMainBlockContainer"] button:disabled {
+    opacity: 0.45 !important;
+    cursor: not-allowed !important;
+}
+"""
+    st.html(f"<style>{css()}\n{sidebar_css}\n{extra_css}\n{integration_css}\n{button_fix_css}</style>")
+
+
+def logo_html(size: int = 40) -> str:
+    return f"<img class='brand-gem' src='data:image/svg+xml;base64,{base64.b64encode((ASSETS / 'crystal-mark.svg').read_bytes()).decode()}' style='width:{size}px;height:{size}px' alt='DataRevive crystal mark'>"
+
+
+def brand(lockup: bool = True, size: int = 40) -> str:
+    return f"<div class='brand-lockup'>{logo_html(size)}<span>DataRevive <b>AI</b></span></div>" if lockup else logo_html(size)
+
+
+def cube_scene(height: int = 560, small: bool = False) -> None:
+    image_path = ASSETS / "glass-cube.png"
+    if not image_path.exists():
+        st.markdown("<div class='cube-fallback' aria-hidden='true'><span>✧</span></div>", unsafe_allow_html=True)
+        return
+    encoded = base64.b64encode(image_path.read_bytes()).decode("ascii")
+    img_height = "84%" if small else "96%"
+    html = f"""<!doctype html><html><head><meta charset='utf-8'><style>
+    *{{box-sizing:border-box}}html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}}
+    .scene{{position:relative;width:100%;height:{height}px;overflow:hidden;isolation:isolate;background:transparent;perspective:1200px}}
+    .glow{{position:absolute;inset:16% 7% 5% 5%;border-radius:50%;background:radial-gradient(ellipse at 57% 58%,rgba(26,111,255,.24),rgba(32,91,203,.09) 31%,transparent 69%);filter:blur(35px);animation:breathe 7s ease-in-out infinite alternate}}
+    .floor{{position:absolute;bottom:3%;left:0;right:0;height:25%;background:radial-gradient(ellipse at 58% 39%,rgba(29,131,255,.22),rgba(59,70,180,.10) 28%,transparent 70%);filter:blur(19px);transform:rotateX(66deg);transform-origin:bottom;opacity:.7}}
+    .cube{{position:absolute;width:100%;height:100%;object-fit:contain;object-position:center center;left:0;top:0;filter:drop-shadow(0 28px 42px rgba(15,79,209,.32));transform:translate3d(0,0,0) rotate(-1deg);animation:float 8s ease-in-out infinite;transition:transform .45s cubic-bezier(.2,.7,.2,1);will-change:transform}}
+    .spark{{position:absolute;width:3px;height:3px;border-radius:50%;background:#d8f8ff;box-shadow:0 0 12px 3px rgba(61,215,255,.85);animation:twinkle 3s ease-in-out infinite;pointer-events:none}}
+    .s1{{left:24%;top:28%;animation-delay:-.8s}}.s2{{left:78%;top:32%;width:2px;height:2px;animation-delay:-1.7s}}.s3{{left:67%;top:73%;animation-delay:-2.4s}}.s4{{left:34%;top:65%;width:2px;height:2px;animation-delay:-.1s}}
+    .orbit{{position:absolute;width:65%;height:21%;left:12%;top:50%;border-top:1px solid rgba(84,202,255,.23);border-radius:50%;transform:rotate(-27deg);filter:drop-shadow(0 0 5px rgba(44,161,255,.45));pointer-events:none}}
+    @keyframes float{{0%,100%{{transform:translate3d(0,0,0) rotate(-1deg)}}50%{{transform:translate3d(0,-11px,0) rotate(.4deg)}}}}
+    @keyframes breathe{{from{{opacity:.48;transform:scale(.94)}}to{{opacity:.9;transform:scale(1.06)}}}}
+    @keyframes twinkle{{0%,100%{{opacity:.22;transform:scale(.7)}}50%{{opacity:1;transform:scale(1.5)}}}}
+    @media(prefers-reduced-motion:reduce){{*,*:before,*:after{{animation:none!important;transition:none!important}}}}
+    </style></head><body><div class='scene' id='scene'><div class='glow'></div><div class='floor'></div><div class='orbit'></div><img class='cube' id='cube' src='data:image/png;base64,{encoded}' style='height:{img_height}' alt='Translucent sapphire glass cube being reconstructed from crystalline fragments'><i class='spark s1'></i><i class='spark s2'></i><i class='spark s3'></i><i class='spark s4'></i></div>
+    <script>const s=document.getElementById('scene'),c=document.getElementById('cube');s.addEventListener('pointermove',e=>{{const r=s.getBoundingClientRect(),x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5;c.style.transform=`translate3d(${{x*12}}px,${{y*9-7}}px,0) rotate(${{-1+x*2}}deg)`}});s.addEventListener('pointerleave',()=>c.style.transform='');</script></body></html>"""
+    st.components.v1.html(html, height=height, scrolling=False)
+
+
+def set_route(route: str) -> None:
+    st.session_state.route = route
+    st.rerun()
+
+
+def open_demo() -> None:
+    # A sample workspace is still authenticated; no guest access to backend services.
+    open_auth()
+
+
+def open_auth() -> None:
+    st.session_state.auth_mode = "login"
+    st.session_state.route = "login"
+    st.rerun()
+
+
+def top_header(landing: bool = True) -> None:
+    left, center, right = st.columns([1.3, 1.55, 1], vertical_alignment="center")
+    with left:
+        st.markdown(brand(size=42), unsafe_allow_html=True)
+    with center:
+        if landing:
+            c1, c2, c3 = st.columns(3, gap="small")
+            with c1:
+                st.button("Overview", key="nav_overview", on_click=lambda: st.session_state.update(route="landing"))
+            with c2:
+                st.button("How it works", key="nav_how", on_click=open_auth)
+            with c3:
+                st.button("About", key="nav_about", on_click=lambda: st.session_state.update(route="landing"))
+    with right:
+        st.markdown("<div class='header-right'>", unsafe_allow_html=True)
+        st.button("Try demo ↗", key="header_demo", on_click=open_auth, type="secondary")
+        st.markdown("</div>", unsafe_allow_html=True)
+
+
+def read_csv_upload(uploaded: Any) -> tuple[pd.DataFrame | None, str | None]:
+    if uploaded is None:
+        return None, None
+    try:
+        payload = uploaded.getvalue()
+        if len(payload) > 200 * 1024 * 1024:
+            return None, "This file exceeds the 200 MB limit."
+        if not st.session_state.get("authenticated"):
+            return None, "Sign in before uploading a dataset."
+        frame = pd.read_csv(BytesIO(payload))
+        if frame.empty and len(frame.columns) == 0:
+            return None, "The CSV is empty or could not be parsed into columns."
+        clear_dataset_results()
+        st.session_state.current_df = frame.copy(deep=True)
+        st.session_state.original_df = frame.copy(deep=True)
+        st.session_state.cleaned_df = None
+        st.session_state.dataset_name = uploaded.name
+        st.session_state.dataset_source_bytes = payload
+        return frame, None
+    except Exception as exc:
+        return None, f"Could not read this CSV: {exc}"
+
+
+def maybe_capture_upload(widget_key: str, route_after: bool = True) -> None:
+    file = st.session_state.get(widget_key)
+    if file is None:
+        return
+    seen = st.session_state.get("_seen_uploads", {})
+    signature = (file.name, hashlib.sha256(file.getvalue()).hexdigest())
+    if seen.get(widget_key) == signature:
+        return
+    frame, error = read_csv_upload(file)
+    seen[widget_key] = signature
+    st.session_state._seen_uploads = seen
+    if error:
+        st.error(error)
+    elif frame is not None and route_after:
+        st.session_state.route = "workspace"
+        st.session_state.navigation_request = "Home"
+        st.rerun()
+
+
+def upload_widget(key: str, label: str = "Drag and drop your CSV here · CSV only · Up to 200 MB") -> None:
+    st.file_uploader(
+        label,
+        type=["csv"],
+        accept_multiple_files=False,
+        key=key,
+        help="CSV format only. Maximum file size: 200 MB.",
+        label_visibility="collapsed",
     )
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Cleaned rows", len(cleaned))
-    c2.metric("Quality before", f"{result['quality_before']:.2f}%")
-    c3.metric("Quality after", f"{result['quality_after']:.2f}%")
-    st.caption(
-        f"Applied strategy: {result['strategy'].upper()} | "
-        f"Review entries: {len(result.get('uncertain_errors', []))}"
-    )
-    st.dataframe(cleaned, use_container_width=True)
-    st.download_button(
-        "Download Best-Strategy Cleaned CSV",
-        data=cleaned.to_csv(index=False),
-        file_name="optimized_dataset.csv",
-        mime="text/csv",
-        key=f"{prefix}_optimized_download"
-    )
-    for field, label, filename in [
-        ("corrections", "Download Optimization Correction History", "optimized_corrections.csv"),
-        ("uncertain_errors", "Download Optimization Manual Review", "optimized_manual_review.csv")
-    ]:
-        entries = result.get(field, [])
-        if entries:
-            st.download_button(
-                label, pd.DataFrame(entries).to_csv(index=False),
-                file_name=filename, mime="text/csv",
-                key=f"{prefix}_{field}_download"
-            )
+    maybe_capture_upload(key)
 
 
-# ==========================================
-# SIDEBAR
-# ==========================================
+def render_landing() -> None:
+    install_theme()
+    top_header(landing=True)
+    left, right = st.columns([0.90, 1.10], vertical_alignment="center", gap="small")
+    with left:
+        st.markdown("""
+        <section class="hero-copy">
+          <div class="eyebrow"><i></i> A I &nbsp; D A T A &nbsp; R E C O V E R Y</div>
+          <h1><span>Messy data.</span><span class="gradient-text">Made clear.</span></h1>
+          <p>Find hidden errors, recover missing values<br class="desktop-break"> and measure how your data improves.</p>
+        </section>
+        """, unsafe_allow_html=True)
+        a, b = st.columns([1.08, 1], vertical_alignment="center", gap="small")
+        with a:
+            st.button("Upload CSV", key="landing_upload_auth", on_click=open_auth, type="primary", use_container_width=True)
+        with b:
+            st.button("Explore sample →", key="explore_sample", on_click=open_auth)
+    with right:
+        st.markdown("<div class='hero-art-shell'>", unsafe_allow_html=True)
+        cube_scene(height=560)
+        st.markdown("</div>", unsafe_allow_html=True)
+    st.markdown("<div class='scroll-cue'><span></span><i></i></div>", unsafe_allow_html=True)
 
-# DATAREVIVE AUTH GATE
-from auth_ui import require_auth
-require_auth()
 
-with st.sidebar:
+def load_sample() -> None:
+    path = ROOT / "datasets" / "demo_sample.csv"
+    try:
+        frame = pd.read_csv(path)
+        clear_dataset_results()
+        st.session_state.current_df = frame.copy(deep=True)
+        st.session_state.original_df = frame.copy(deep=True)
+        st.session_state.cleaned_df = None
+        st.session_state.dataset_name = "demo_sample.csv · synthetic sample"
+        st.session_state.dataset_source_bytes = path.read_bytes()
+        st.session_state.demo_mode = False
+        st.session_state.route = "workspace"
+        st.session_state.navigation_request = "Home"
+    except Exception as exc:
+        st.session_state.last_backend_error = f"Sample could not be opened: {exc}"
 
-    st.title("🧠 DataRevive AI")
-    st.caption("Intelligent Data Recovery Engine")
 
-    page = st.radio(
-        "Navigation",
-        [
-            "Home",
-            "Dataset Overview",
-            "Data Quality",
-            "Smart Cleaning",
-            "ML Optimization",
-            "Dataset Recommendations",
-            "Export Results"
-        ]
-    )
-
-    st.divider()
-
-    if "original_df" in st.session_state:
-        st.success("Dataset loaded")
-
-        st.caption(
-            st.session_state.get("dataset_name", "")
-        )
+def auth_result(result, signed_in=False):
+    if result["success"]:
+        if signed_in:
+            st.rerun()
+        st.success(result["message"])
     else:
-        st.info("No dataset uploaded")
-
-    st.divider()
-    st.caption("Hackathon | Problem Statement 20")
+        st.error(result["message"])
 
 
-# ==========================================
-# HOME PAGE
-# ==========================================
-
-if page == "Home":
-
-    st.title("🧠 DataRevive AI")
-
-    st.subheader(
-        "Target-Driven Intelligent Data Cleaning "
-        "and Recovery Engine"
-    )
-
-    st.write(
-        "Transform unreliable datasets into clean, "
-        "high-quality and machine-learning-ready data."
-    )
-
-    st.divider()
-
-    col1, col2, col3 = st.columns(3)
-
-    col1.info("🔍 Intelligent Error Detection")
-    col2.info("🧹 Smart Data Cleaning")
-    col3.info("📈 ML Performance Optimization")
-
-    st.subheader("Upload Your Dataset")
-
-    uploaded_file = st.file_uploader(
-        "Choose a CSV file",
-        type=["csv"]
-    )
-
-    if uploaded_file is not None:
-
-        try:
-
-            df = pd.read_csv(uploaded_file)
-
-            if df.empty:
-                st.error("The uploaded dataset is empty.")
-
+def render_auth() -> None:
+    install_theme()
+    head_l, _, head_r = st.columns([1, 1, 1], vertical_alignment="center")
+    with head_l:
+        st.markdown(brand(size=42), unsafe_allow_html=True)
+    with head_r:
+        st.button("← Back to home", key="back_home", on_click=lambda: set_route("landing"), type="secondary")
+    form_col, art_col = st.columns([1.06, .94], vertical_alignment="center", gap="large")
+    with form_col, st.container(key="auth_card"):
+        if st.session_state.get("auth_notice"):
+            st.warning(st.session_state.pop("auth_notice"))
+        if not auth_browser_ready():
+            st.markdown("<h1 class='auth-title'>Welcome <span class='gradient-text'>back</span></h1>", unsafe_allow_html=True)
+            st.caption("Set up this browser once for secure sign-in and refresh recovery.")
+            try:
+                st.link_button("Continue to secure sign-in ↗", browser_setup_url(), use_container_width=True)
+                st.caption("Continue in the new tab. Cookies must be enabled.")
+            except Exception:
+                st.error("Local sign-in service unavailable. Check that port 8765 is free.")
+        else:
+            mode = st.session_state.auth_mode
+            if mode == "reset":
+                st.markdown("<h1 class='auth-title'>Reset <span class='gradient-text'>password</span></h1><p class='auth-subtitle'>We'll send a recovery code to your email.</p>", unsafe_allow_html=True)
+                with st.form("reset_form"):
+                    email = st.text_input("Email address", placeholder="you@example.com", key="reset_email")
+                    submit = st.form_submit_button("Send recovery code →", use_container_width=True)
+                if submit:
+                    auth_result(reset_password(email))
+                with st.form("complete_reset_form", clear_on_submit=True):
+                    email = st.text_input("Registered email address")
+                    code = st.text_input("Recovery code")
+                    password = st.text_input("New password", type="password")
+                    confirm = st.text_input("Confirm new password", type="password")
+                    submit = st.form_submit_button("Update password →", use_container_width=True)
+                if submit:
+                    if password != confirm:
+                        st.error("The passwords do not match.")
+                    else:
+                        auth_result(complete_password_reset(email, code, password))
+                st.button("Back to login", key="reset_back", on_click=lambda: st.session_state.update(auth_mode="login"))
+            elif mode == "verify":
+                st.markdown("<h1 class='auth-title'>Verify <span class='gradient-text'>email</span></h1><p class='auth-subtitle'>Enter the code sent to your registered email.</p>", unsafe_allow_html=True)
+                with st.form("verify_form", clear_on_submit=True):
+                    email = st.text_input("Email address", placeholder="you@example.com")
+                    code = st.text_input("Verification code")
+                    submit = st.form_submit_button("Verify and sign in →", use_container_width=True)
+                if submit:
+                    auth_result(verify_email(email, code), signed_in=True)
+                st.button("Back to login", key="verify_back", on_click=lambda: st.session_state.update(auth_mode="login"))
             else:
-
-                previous_df = st.session_state.get(
-                    "original_df"
-                )
-
-                if (
-                    previous_df is None
-                    or not previous_df.equals(df)
-                ):
-
-                    clear_analysis_results()
-                    for key in ("ai_context", "ai_context_inputs", "ml_preferences",
-                                "ai_preferences", "smart_preferences",
-                                "ml_target", "ml_algorithm", "ml_goal",
-                                "smart_strategy", "smart_target",
-                                "ai_purpose", "ai_target"):
-                        st.session_state.pop(key, None)
-
-                st.session_state["original_df"] = df
-
-                st.session_state["dataset_name"] = (
-                    uploaded_file.name
-                )
-
-                st.success(
-                    "Dataset uploaded successfully!"
-                )
-
-        except Exception as e:
-
-            st.error(f"Unable to read dataset: {e}")
-
-    if "original_df" in st.session_state:
-
-        df = st.session_state["original_df"]
-
-        c1, c2, c3 = st.columns(3)
-
-        c1.metric("Total Rows", len(df))
-
-        c2.metric("Total Columns", len(df.columns))
-
-        c3.metric(
-            "Missing Values",
-            int(df.isna().sum().sum())
-        )
-
-        st.subheader("Dataset Preview")
-
-        st.dataframe(
-            df.head(10),
-            use_container_width=True
-        )
+                is_signup = mode == "signup"
+                title = "Create your account" if is_signup else "Welcome <span class='gradient-text'>back</span>"
+                subtitle = "Start a secure DataRevive AI workspace." if is_signup else "Log in to your DataRevive AI workspace."
+                st.markdown(f"<h1 class='auth-title'>{title}</h1><p class='auth-subtitle'>{subtitle}</p>", unsafe_allow_html=True)
+                with st.form("auth_form", clear_on_submit=True):
+                    email = st.text_input("Email address", placeholder="you@example.com", key="auth_email")
+                    password = st.text_input("Password", type="password", placeholder="Enter your password", key="auth_password")
+                    confirm = st.text_input("Confirm password", type="password", placeholder="Re-enter your password") if is_signup else ""
+                    if is_signup:
+                        st.caption("Use at least 8 characters, uppercase, lowercase and a digit.")
+                    submit = st.form_submit_button("Create account →" if is_signup else "Log in →", use_container_width=True)
+                if submit:
+                    if not valid_email(email):
+                        st.error("Enter a valid email address.")
+                    elif is_signup and password != confirm:
+                        st.error("The passwords do not match.")
+                    else:
+                        auth_result(register_user(email, password) if is_signup else login_user(email,password), signed_in=not is_signup)
+                if is_signup:
+                    st.markdown("<div class='auth-switch'>Already have an account?</div>", unsafe_allow_html=True)
+                    st.button("Log in", key="switch_login", on_click=lambda: st.session_state.update(auth_mode="login"))
+                else:
+                    x, y = st.columns([1, 1], vertical_alignment="bottom")
+                    with x:
+                        st.markdown("<div class='auth-switch'>New to DataRevive AI?</div>", unsafe_allow_html=True)
+                        st.button("Sign up", key="switch_signup", on_click=lambda: st.session_state.update(auth_mode="signup"))
+                    with y:
+                        st.button("Forgot password?", key="forgot", on_click=lambda: st.session_state.update(auth_mode="reset"))
+                st.button("Verify email", key="switch_verify", on_click=lambda: st.session_state.update(auth_mode="verify"))
+            st.markdown("<div class='auth-divider'><span>OR</span></div>", unsafe_allow_html=True)
+            try:
+                st.link_button("Continue with Google ↗", google_login_url(), use_container_width=True)
+            except Exception:
+                st.warning("Google sign-in unavailable. Email sign-in is still available.")
+    with art_col:
+        cube_scene(height=590)
 
 
-# ==========================================
-# DATASET OVERVIEW
-# ==========================================
+def valid_email(email: str) -> bool:
+    return bool(re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", (email or "").strip()))
 
-elif page == "Dataset Overview":
 
-    st.title("📊 Dataset Overview")
+def workspace_sidebar() -> None:
+    with st.sidebar:
+        st.markdown(brand(size=36), unsafe_allow_html=True)
+        st.markdown("<div class='sidebar-kicker'>W O R K S P A C E</div><div class='sidebar-rule'></div>", unsafe_allow_html=True)
+        requested = st.session_state.pop("navigation_request", None)
+        if requested in dict(NAV_ITEMS):
+            st.session_state.main_navigation = requested
+        st.session_state.workspace_page = st.session_state.main_navigation
+        for item, icon in NAV_ITEMS:
+            active = st.session_state.workspace_page == item
+            if st.button(f"{icon}    {item}", key=f"side_{item}", type="primary" if active else "secondary", use_container_width=True):
+                st.session_state.main_navigation = item
+                st.session_state.workspace_page = item
+                st.rerun()
+        st.markdown("<div class='sidebar-spacer'></div><div class='sidebar-rule'></div>", unsafe_allow_html=True)
+        filename = st.session_state.dataset_name or "No dataset uploaded"
+        st.markdown(f"<div class='sidebar-dataset'><span class='db-icon'>◫</span><span>{escape_html(filename)}</span></div>", unsafe_allow_html=True)
+        st.caption(st.session_state.get("user_email", "Signed in"))
+        if st.button("Log out", key="logout", use_container_width=True):
+            logout_user()
+            st.rerun()
 
-    st.caption(
-        "Explore and understand your uploaded dataset"
-    )
 
-    if "original_df" not in st.session_state:
+def escape_html(value: Any) -> str:
+    text = str(value)
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("'", "&#39;")
 
-        st.warning(
-            "Please upload a dataset on the Home page."
-        )
 
+def workspace_header() -> None:
+    if st.session_state.get("mobile_nav") != st.session_state.workspace_page:
+        st.session_state.mobile_nav = st.session_state.workspace_page
+    st.selectbox("Navigate workspace", [item for item, _ in NAV_ITEMS], key="mobile_nav", label_visibility="collapsed", on_change=lambda: st.session_state.update(main_navigation=st.session_state.mobile_nav, workspace_page=st.session_state.mobile_nav))
+    left, right = st.columns([3, 1], vertical_alignment="center")
+    with left:
+        st.markdown(f"<div class='breadcrumb'>Workspace <span>/</span> {escape_html(st.session_state.workspace_page)}</div>", unsafe_allow_html=True)
+    with right:
+        if st.button("Log out", key="mobile_logout", use_container_width=True):
+            logout_user()
+            st.rerun()
+    if current_frame() is not None:
+        version = st.session_state.active_version
+        st.caption(f"Active dataset: {'Cleaned version ' + str(version) if version else 'Original'} · {len(current_frame()):,} rows")
+        if version and st.button("Restore original dataset", key="restore_active"):
+            activate_dataset(restore=True)
+
+
+def workspace_page_title(title: str, subtitle: str, highlight: str | None = None) -> None:
+    st.markdown(f"<div class='eyebrow compact'><i></i> A I &nbsp; D A T A &nbsp; R E C O V E R Y</div><h1 class='workspace-title'>{title}{(' <span class=\"gradient-text\">' + highlight + '</span>') if highlight else ''}</h1><p class='workspace-subtitle'>{subtitle}</p>", unsafe_allow_html=True)
+
+
+def current_frame() -> pd.DataFrame | None:
+    frame = st.session_state.get("current_df")
+    return frame if isinstance(frame, pd.DataFrame) else None
+
+
+def metadata(target: str | None = None) -> dict[str, Any]:
+    df = current_frame()
+    if df is None:
+        return {"columns": [], "dtypes": {}, "rows": 0, "column_count": 0, "purpose": "", "target_column": target}
+    return {
+        "columns": df.columns.tolist(),
+        "dtypes": df.dtypes.astype(str).to_dict(),
+        "rows": len(df),
+        "column_count": len(df.columns),
+        "purpose": (st.session_state.get("ai_context") or {}).get("purpose", ""),
+        "target_column": target,
+    }
+
+
+def call_backend(module: str, function: str, *args: Any, **kwargs: Any) -> tuple[Any | None, str | None]:
+    mod = BACKENDS.get(module)
+    if mod is None:
+        return None, f"Backend unavailable: {module}.{function} is not installed. Add the teammate module to the project root; the frontend contract is ready."
+    fn = getattr(mod, function, None)
+    if not callable(fn):
+        return None, f"Backend unavailable: {module}.{function} was not found."
+    try:
+        return fn(*args, **kwargs), None
+    except Exception as exc:
+        return None, f"{module}.{function} returned an error: {exc}"
+
+
+def unavailable(message: str, title: str = "Backend module unavailable") -> None:
+    st.markdown(f"<div class='unavailable'><span class='unavailable-mark'>!</span><div><b>{escape_html(title)}</b><p>{escape_html(message)}</p></div></div>", unsafe_allow_html=True)
+
+
+def metric_value(obj: Any, candidates: list[str]) -> Any:
+    """Find named result fields without converting or generating metrics."""
+    if isinstance(obj, dict):
+        lowered = {str(k).lower(): v for k, v in obj.items()}
+        for name in candidates:
+            if name.lower() in lowered:
+                return lowered[name.lower()]
+        for value in obj.values():
+            found = metric_value(value, candidates)
+            if found is not None:
+                return found
+    elif isinstance(obj, (list, tuple)):
+        for value in obj:
+            found = metric_value(value, candidates)
+            if found is not None:
+                return found
+    return None
+
+
+def dataframe_from_result(result: Any) -> pd.DataFrame | None:
+    if isinstance(result, pd.DataFrame):
+        return result.copy()
+    if isinstance(result, dict):
+        for key in ("cleaned_df", "cleaned_data", "dataframe", "df", "data"):
+            value = result.get(key)
+            if isinstance(value, pd.DataFrame):
+                return value.copy()
+    if isinstance(result, (tuple, list)):
+        for value in result:
+            if isinstance(value, pd.DataFrame):
+                return value.copy()
+    return None
+
+
+def findings_frame(result: Any) -> pd.DataFrame | None:
+    if isinstance(result, pd.DataFrame):
+        return result.copy()
+    if isinstance(result, dict):
+        for key in ("errors", "findings", "issues", "error_records", "records", "error_table"):
+            value = result.get(key)
+            if isinstance(value, pd.DataFrame):
+                return value.copy()
+            if isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
+                return pd.DataFrame(value)
+    if isinstance(result, (list, tuple)) and result and all(isinstance(item, dict) for item in result):
+        return pd.DataFrame(result)
+    return None
+
+
+def show_backend_result(result: Any, label: str) -> None:
+    if result is None:
+        st.info(f"No {label} result is available yet.")
+    elif isinstance(result, pd.DataFrame):
+        st.dataframe(result, use_container_width=True, hide_index=True)
+    elif isinstance(result, (dict, list, tuple)):
+        safe = result
+        if isinstance(result, dict):
+            safe = {str(k): v for k, v in result.items() if not isinstance(v, pd.DataFrame)}
+        try:
+            st.json(safe, expanded=False)
+        except Exception:
+            st.write(str(result))
     else:
+        st.write(result)
 
-        df = st.session_state["original_df"]
 
-        c1, c2, c3, c4 = st.columns(4)
+def page_home() -> None:
+    workspace_header()
+    st.markdown("<div class='workspace-home-heading'>", unsafe_allow_html=True)
+    left, right = st.columns([1.28, .72], vertical_alignment="center")
+    with left:
+        workspace_page_title("Upload your", "Detect errors, recover missing values and evaluate ML performance.", "dataset")
+    with right:
+        cube_scene(height=270, small=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+    st.markdown("<div class='upload-card'><div class='upload-cloud'>⇧</div><div class='upload-title'>Drag and drop your CSV here</div><div class='upload-meta'>CSV only <span>·</span> Up to 200 MB</div></div>", unsafe_allow_html=True)
+    upload_widget("workspace_csv")
+    st.button("Explore sample →", key="workspace_sample", on_click=load_sample)
+    if current_frame() is not None:
+        frame = current_frame()
+        st.success(f"{st.session_state.dataset_name} loaded · {len(frame):,} rows × {len(frame.columns):,} columns")
+        st.markdown("#### Data preview")
+        st.dataframe(frame.head(12), use_container_width=True, hide_index=True)
+    else:
+        st.markdown("<div class='feature-strip'><span>⌕ &nbsp; Error detection</span><i></i><span>✳ &nbsp; Smart cleaning</span><i></i><span>⌁ &nbsp; ML optimization</span></div>", unsafe_allow_html=True)
+        st.caption("Upload a CSV to enable dataset-aware workspace tools. No analytics are generated until a connected backend returns results.")
 
-        c1.metric("Total Rows", len(df))
 
-        c2.metric("Total Columns", len(df.columns))
+def page_overview() -> None:
+    workspace_header()
+    workspace_page_title("Dataset", "A clear view of the structure and context in your uploaded file.", "overview")
+    df = current_frame()
+    if df is None:
+        unavailable("Upload a CSV from Home to inspect its schema, preview, and backend-generated understanding.", "No dataset loaded")
+        return
+    name, rows, cols = st.columns([2, 1, 1])
+    name.markdown(f"<div class='stat-glass'><small>FILE</small><strong>{escape_html(st.session_state.dataset_name)}</strong></div>", unsafe_allow_html=True)
+    rows.markdown(f"<div class='stat-glass'><small>ROWS</small><strong>{len(df):,}</strong></div>", unsafe_allow_html=True)
+    cols.markdown(f"<div class='stat-glass'><small>COLUMNS</small><strong>{len(df.columns):,}</strong></div>", unsafe_allow_html=True)
+    st.markdown("### Interactive preview")
+    st.dataframe(df.head(200), use_container_width=True, hide_index=True, height=320)
+    st.markdown("### Schema", unsafe_allow_html=True)
+    types = pd.DataFrame({"Column": df.columns.astype(str), "Data type": df.dtypes.astype(str).values})
+    st.dataframe(types, use_container_width=True, hide_index=True)
+    st.markdown("### Statistical profile")
+    profile, err = call_backend("cleaning", "profile_dataset", df.copy(deep=True))
+    if err:
+        st.warning(err)
+    else:
+        if isinstance(profile, dict):
+            missing = profile.get("missing_values", {})
+            unique = profile.get("unique_values", {})
+            numeric = profile.get("numeric_columns", [])
+            statistics = profile.get("numeric_statistics", {})
 
-        c3.metric(
-            "Missing Values",
-            int(df.isna().sum().sum())
-        )
+            total_missing = sum(missing.values())
+            total_cells = df.shape[0] * df.shape[1]
 
-        c4.metric(
-            "Duplicate Rows",
-            int(df.duplicated().sum())
-        )
+            c1, c2, c3, c4 = st.columns(4)
 
-        st.divider()
+            c1.metric("Numerical Columns", len(numeric))
+            c2.metric("Non-Numerical Columns", len(df.columns) - len(numeric))
+            c3.metric("Missing Values", total_missing)
+            c4.metric("Duplicate Rows", profile.get("duplicate_rows", 0))
 
-        tab1, tab2, tab3, tab4 = st.tabs([
-            "Data Preview",
-            "Column Analysis",
-            "Statistics",
-            "Visualizations"
-        ])
-
-        with tab1:
-
-            st.subheader("Original Dataset")
-
-            st.dataframe(
-                df,
-                use_container_width=True
+            missing_pct = (
+                total_missing / total_cells * 100
+                if total_cells else 0
             )
 
-        with tab2:
+            st.caption(f"Overall missing values: {missing_pct:.2f}%")
 
-            st.subheader("Column Information")
+            st.markdown("#### Column-wise Analysis")
 
-            column_info = pd.DataFrame({
-                "Column": df.columns,
-                "Data Type": df.dtypes.astype(str).values,
-                "Missing Values": df.isna().sum().values,
-                "Unique Values": df.nunique().values,
-                "Missing Percentage": (
-                    df.isna().mean() * 100
-                ).round(2).values
-            })
+            column_summary = pd.DataFrame([
+                {
+                    "Column": str(col),
+                    "Data Type": str(df[col].dtype),
+                    "Missing Values": missing.get(str(col), 0),
+                    "Missing (%)": round(
+                        missing.get(str(col), 0) / max(len(df), 1) * 100, 2
+                    ),
+                    "Unique Values": unique.get(str(col), 0)
+                }
+                for col in df.columns
+            ])
 
             st.dataframe(
-                column_info,
-                use_container_width=True,
+                column_summary,
+                width="stretch",
                 hide_index=True
             )
 
-        with tab3:
+            st.markdown("#### Numerical Statistics")
 
-            st.subheader("Descriptive Statistics")
+            if statistics:
+                stats_df = pd.DataFrame.from_dict(
+                    statistics, orient="index"
+                ).reset_index()
 
-            st.dataframe(
-                df.describe(include="all").T,
-                use_container_width=True
-            )
+                stats_df = stats_df.rename(columns={
+                    "index": "Column",
+                    "mean": "Mean",
+                    "median": "Median",
+                    "min": "Minimum",
+                    "max": "Maximum",
+                    "std": "Standard Deviation"
+                })
 
-        with tab4:
-
-            st.subheader("Missing Values Analysis")
-
-            missing = df.isna().sum().reset_index()
-
-            missing.columns = [
-                "Column",
-                "Missing Values"
-            ]
-
-            fig = px.bar(
-                missing,
-                x="Column",
-                y="Missing Values",
-                color="Missing Values",
-                color_continuous_scale="Reds",
-                title="Missing Values by Column"
-            )
-
-            st.plotly_chart(
-                fig,
-                use_container_width=True
-            )
-
-            st.subheader("Data Type Distribution")
-
-            types = (
-                df.dtypes.astype(str)
-                .value_counts()
-                .reset_index()
-            )
-
-            types.columns = ["Data Type", "Count"]
-
-            fig = px.pie(
-                types,
-                names="Data Type",
-                values="Count",
-                hole=0.5
-            )
-
-            st.plotly_chart(
-                fig,
-                use_container_width=True
-            )
-
-            st.subheader("Numerical Data Distribution")
-
-            numeric_columns = df.select_dtypes(
-                include=np.number
-            ).columns.tolist()
-
-            if numeric_columns:
-
-                selected_column = st.selectbox(
-                    "Select numerical column",
-                    numeric_columns
+                st.dataframe(
+                    stats_df.round(3),
+                    width="stretch",
+                    hide_index=True
                 )
 
+                st.markdown("#### Data Distribution")
+
+                import plotly.express as px
+
+                selected_column = st.selectbox(
+                    "Select a numerical column",
+                    options=list(statistics.keys()),
+                    key="profile_distribution_column"
+                )
+
+                values = pd.to_numeric(
+                    df[selected_column], errors="coerce"
+                ).dropna()
+
+                values = values[
+                    ~values.isin([float("inf"), float("-inf")])
+                ]
+
                 fig = px.histogram(
-                    df,
-                    x=selected_column,
-                    title=f"Distribution of {selected_column}",
-                    marginal="box"
+                    x=values,
+                    nbins=30,
+                    labels={"x": selected_column},
+                    title=f"Distribution of {selected_column}"
+                )
+
+                fig.update_traces(
+                    marker_color="#38bdf8",
+                    marker_line_width=1,
+                    marker_line_color="#0f172a"
+                )
+
+                fig.update_layout(
+                    template="plotly_dark",
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    bargap=0.08,
+                    height=350,
+                    yaxis_title="Frequency"
                 )
 
                 st.plotly_chart(
                     fig,
-                    use_container_width=True
+                    width="stretch"
                 )
 
             else:
+                st.info("No numerical statistics available.")
 
-                st.info(
-                    "No numerical columns available."
-                )
+        else:
+            show_backend_result(profile, "profile")
+    st.markdown("### Dataset understanding", unsafe_allow_html=True)
+    st.caption("Domain, purpose, ML task and logical validation suggestions are provided only by the connected AI recommendation backend.")
+    if st.button("Understand dataset", key="understand_dataset", type="primary"):
+        with st.spinner("Analyzing dataset with Gemini AI..."):
+            result, err = call_backend("ai_recommendation", "understand_dataset", metadata())
+        print("DATASET UNDERSTANDING RESULT:", result, flush=True)
+        print("DATASET UNDERSTANDING ERROR:", err, flush=True)
+        st.session_state.understanding_result = result
+        st.session_state.ai_context = result if isinstance(result, dict) and not result.get("error") else None
+        # Earlier context-dependent results no longer describe the current rules.
+        for key in ("detect_result","clean_result","cleaned_df","ml_cleaning_strategy","ml_result","ml_trained","ml_config","recommendation_result"):
+            st.session_state.pop(key, None)
+        init_state()
+        st.session_state.ml_cleaning_strategy = st.session_state.active_clean_strategy
+        st.session_state.last_backend_error = err
+    if st.session_state.last_backend_error and st.session_state.understanding_result is None:
+        unavailable(st.session_state.last_backend_error)
+    elif st.session_state.understanding_result is not None:
+        result = st.session_state.understanding_result
 
-
-# ==========================================
-# DATA QUALITY DASHBOARD
-# ==========================================
-
-elif page == "Data Quality":
-
-    st.title("🔍 Data Quality Dashboard")
-
-    st.caption(
-        "Identify data quality issues before cleaning"
-    )
-
-    if "original_df" not in st.session_state:
-
-        st.warning(
-            "Please upload a dataset on the Home page."
-        )
-
-    else:
-
-        df = st.session_state["original_df"]
-
-        total_cells = df.size
-
-        missing_count = int(
-            df.isna().sum().sum()
-        )
-
-        duplicate_count = int(
-            df.duplicated().sum()
-        )
-
-        completeness = (
-            (1 - missing_count / total_cells) * 100
-            if total_cells > 0 else 0
-        )
-
-        c1, c2, c3 = st.columns(3)
-
-        c1.metric(
-            "Data Completeness",
-            f"{completeness:.2f}%"
-        )
-
-        c2.metric(
-            "Missing Values",
-            missing_count
-        )
-
-        c3.metric(
-            "Duplicate Records",
-            duplicate_count
-        )
-
-        st.divider()
-
-        st.subheader("Data Completeness")
-
-        st.progress(completeness / 100)
-
-        st.caption(
-            f"{total_cells - missing_count} out of "
-            f"{total_cells} cells contain values."
-        )
-
-        st.divider()
-
-        st.subheader("Detected Basic Issues")
-
-        issues = pd.DataFrame({
-            "Issue": [
-                "Missing Values",
-                "Duplicate Records"
-            ],
-            "Count": [
-                missing_count,
-                duplicate_count
-            ]
-        })
-
-        fig = px.bar(
-            issues,
-            x="Issue",
-            y="Count",
-            color="Issue",
-            text="Count",
-            title="Detected Data Issues"
-        )
-
-        st.plotly_chart(
-            fig,
-            use_container_width=True
-        )
-
-        tab1, tab2, tab3 = st.tabs([
-            "Missing Values",
-            "Duplicate Records",
-            "Advanced Detection"
-        ])
-
-        with tab1:
-
-            st.subheader(
-                "Records with Missing Values"
-            )
-
-            missing_rows = df[
-                df.isna().any(axis=1)
-            ]
-
-            if missing_rows.empty:
-
-                st.success(
-                    "No missing values detected."
-                )
-
+        if isinstance(result, dict):
+            if result.get("error"):
+                st.warning(result["error"])
             else:
+                st.success("Dataset analysis completed successfully!")
 
-                st.dataframe(
-                    missing_rows,
-                    use_container_width=True
-                )
+            col1, col2 = st.columns(2)
 
-        with tab2:
+            with col1:
+                st.markdown("#### Dataset Domain")
+                st.write(result.get("domain") or "Not identified")
 
-            st.subheader("Duplicate Records")
+            with col2:
+                st.markdown("#### Possible ML Task")
+                st.write(result.get("possible_task") or "Not identified")
 
-            duplicates = df[
-                df.duplicated(keep=False)
-            ]
+            st.markdown("#### Dataset Purpose")
+            st.write(result.get("purpose") or "Not identified")
 
-            if duplicates.empty:
+            st.markdown("#### Identified Attributes")
+            attributes = result.get("attributes") or []
+            for attribute in attributes:
+                st.write("•", attribute)
 
-                st.success(
-                    "No duplicate records detected."
-                )
-
-            else:
-
-                st.dataframe(
-                    duplicates,
-                    use_container_width=True
-                )
-
-        with tab3:
-
-            st.subheader(
-                "Intelligent Error Detection"
-            )
-
-            if st.button(
-                "Run Advanced Detection",
-                type="primary"
-            ):
-
-                st.session_state.pop(
-                    "detection_result", None
-                )
-
-                try:
-
-                    from cleaning import detect_errors
-
-                    with st.spinner(
-                        "Analyzing dataset..."
-                    ):
-
-                        result = detect_errors(
-                            df.copy(deep=True),
-                            context=st.session_state.get("ai_context")
-                        )
-
-                    st.session_state[
-                        "detection_result"
-                    ] = result
-
-                    st.success(
-                        "Advanced detection completed!"
-                    )
-
-                except ModuleNotFoundError as e:
-
-                    st.warning(
-                        f"Cleaning engine or dependency "
-                        f"not available: {e.name}"
-                    )
-
-                except Exception as e:
-
-                    st.error(
-                        f"Detection failed: {e}"
-                    )
-
-            if "detection_result" in st.session_state:
-
-                result = st.session_state[
-                    "detection_result"
-                ]
-
-                st.metric(
-                    "Overall Quality Score",
-                    f"{result['quality_score']:.2f}%"
-                )
-
-                c1, c2, c3, c4 = st.columns(4)
-
-                c1.metric(
-                    "Outliers",
-                    result.get("outlier_count", 0)
-                )
-
-                c2.metric(
-                    "Corrupted Values",
-                    result.get("corrupted_count", 0)
-                )
-
-                c3.metric(
-                    "Inconsistent Values",
-                    result.get("inconsistent_count", 0)
-                )
-
-                c4.metric(
-                    "Logical Errors",
-                    result.get("logical_error_count", 0)
-                )
-
-                errors = result.get("errors", [])
-
-                if errors:
-
-                    st.dataframe(
-                        pd.DataFrame(errors),
-                        use_container_width=True
-                    )
-
-                else:
-
-                    st.info("No detailed errors reported.")
-
-            else:
-
-                st.info(
-                    "Advanced detection requires "
-                    "Member 2's cleaning engine."
-                )
-
-
-# ==========================================
-# SMART CLEANING
-# ==========================================
-
-elif page == "Smart Cleaning":
-
-    st.title("🧹 Smart Data Cleaning")
-
-    st.caption(
-        "Detect, recover and improve dataset quality "
-        "without modifying the original dataset."
-    )
-
-    if "original_df" not in st.session_state:
-
-        st.warning(
-            "Please upload a dataset on the Home page."
-        )
-
-    else:
-
-        df = st.session_state["original_df"]
-
-        c1, c2, c3 = st.columns(3)
-
-        c1.metric("Original Rows", len(df))
-
-        c2.metric(
-            "Missing Values",
-            int(df.isna().sum().sum())
-        )
-
-        c3.metric(
-            "Duplicate Rows",
-            int(df.duplicated().sum())
-        )
-
-        st.divider()
-
-        st.subheader("Cleaning Configuration")
-
-        strategy_options = {
-            "Median Imputation": "median",
-            "Mean Imputation": "mean",
-            "KNN Imputation": "knn"
-        }
-
-        smart_preferences = st.session_state.get("smart_preferences", {})
-        strategy_labels = list(strategy_options)
-        selected_strategy = st.selectbox(
-            "Select missing value recovery strategy",
-            strategy_labels,
-            index=strategy_labels.index(smart_preferences.get("strategy", strategy_labels[0])),
-            key="smart_strategy"
-        )
-
-        strategy = strategy_options[selected_strategy]
-        protection_options = [None] + df.columns.tolist()
-        ml_target = (st.session_state.get("ml_preferences") or (None,))[0]
-        ai_target = (st.session_state.get("ai_preferences") or ("", None))[1]
-        prior_target = smart_preferences.get("target", ml_target or ai_target)
-        protected_target = st.selectbox(
-            "Protect target column (optional)",
-            protection_options,
-            index=protection_options.index(prior_target) if prior_target in protection_options else 0,
-            format_func=lambda value: "No target column" if value is None else str(value),
-            key="smart_target",
-            help="Protected labels are not imputed or corrected."
-        )
-        st.session_state["smart_preferences"] = {
-            "strategy": selected_strategy, "target": protected_target
-        }
-        if st.session_state.get("cleaning_config") not in (None, (strategy, protected_target)):
-            st.session_state.pop("cleaning_result", None)
-            st.session_state.pop("cleaning_config", None)
-
-        descriptions = {
-            "median": (
-                "Uses the median value. Suitable for "
-                "numerical data containing outliers."
-            ),
-            "mean": (
-                "Uses the average value. Suitable for "
-                "reasonably symmetric numerical data."
-            ),
-            "knn": (
-                "Estimates missing values using "
-                "similar records in the dataset."
-            )
-        }
-
-        st.info(descriptions[strategy])
-
-        st.subheader("Cleaning Capabilities")
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-
-            st.write("• Missing value recovery")
-            st.write("• Duplicate detection")
-            st.write("• Formatting standardization")
-
-        with col2:
-
-            st.write("• Corrupted value detection")
-            st.write("• Outlier identification")
-            st.write("• Logical error verification")
-
-        st.caption(
-            "Uncertain corrections and outliers "
-            "require review rather than automatic removal."
-        )
-
-        if st.button(
-            "Start Smart Cleaning",
-            type="primary",
-            use_container_width=True
-        ):
-
-            st.session_state.pop(
-                "cleaning_result", None
-            )
-
-            try:
-
-                from cleaning import clean_dataset
-
-                with st.spinner(
-                    "Cleaning your dataset..."
-                ):
-
-                    result = clean_dataset(
-                        df.copy(deep=True),
-                        strategy=strategy,
-                        target_column=protected_target,
-                        context=st.session_state.get("ai_context")
-                    )
-
-                st.session_state["cleaning_result"] = result
-                st.session_state["cleaning_config"] = (strategy, protected_target)
-
-                st.success(
-                    "Cleaning completed successfully!"
-                )
-
-            except ModuleNotFoundError as e:
-
-                st.warning(
-                    f"Cleaning engine or dependency "
-                    f"not available: {e.name}"
-                )
-
-            except Exception as e:
-
-                st.error(f"Cleaning failed: {e}")
-
-        if "cleaning_result" in st.session_state:
-
-            result = st.session_state[
-                "cleaning_result"
-            ]
-
-            cleaned_df = result["cleaned_df"]
-
-            st.divider()
-
-            st.subheader("Cleaning Results")
-
-            st.caption(
-                "Applied strategy: "
-                + str(result.get("strategy", "Unknown"))
-            )
-            st.caption(f"Protected target: {protected_target or 'None'}")
-            st.caption("Quality scores reflect implemented checks, not verified correctness of recovered values.")
-
-            before = result["quality_before"]
-            after = result["quality_after"]
-
-            c1, c2, c3 = st.columns(3)
-
-            c1.metric(
-                "Quality Before",
-                f"{before:.2f}%"
-            )
-
-            c2.metric(
-                "Quality After",
-                f"{after:.2f}%"
-            )
-
-            c3.metric(
-                "Quality Improvement",
-                f"{after - before:+.2f} pp"
-            )
-
-            comparison = pd.DataFrame({
-                "Stage": [
-                    "Before Cleaning",
-                    "After Cleaning"
-                ],
-                "Quality Score": [before, after]
-            })
-
-            fig = px.bar(
-                comparison,
-                x="Stage",
-                y="Quality Score",
-                color="Stage",
-                text="Quality Score"
-            )
-
-            fig.update_yaxes(range=[0, 100])
-
-            st.plotly_chart(
-                fig,
-                use_container_width=True
-            )
-
-            tab1, tab2, tab3, tab4 = st.tabs([
-                "Original Dataset",
-                "Cleaned Dataset",
-                "Correction History",
-                "Manual Review"
-            ])
-
-            with tab1:
-
-                st.dataframe(
-                    df,
-                    use_container_width=True
-                )
-
-            with tab2:
-
-                st.dataframe(
-                    cleaned_df,
-                    use_container_width=True
-                )
-
-            with tab3:
-
-                corrections = result.get(
-                    "corrections", []
-                )
-
-                if corrections:
-
-                    st.dataframe(
-                        pd.DataFrame(corrections),
-                        use_container_width=True
-                    )
-
-                else:
-
-                    st.info(
-                        "No corrections recorded."
-                    )
-
-            with tab4:
-
-                uncertain = result.get(
-                    "uncertain_errors", []
-                )
-
-                if uncertain:
-
-                    st.dataframe(
-                        pd.DataFrame(uncertain),
-                        use_container_width=True
-                    )
-
-                else:
-
-                    st.success(
-                        "No uncertain errors reported."
-                    )
-
-            st.download_button(
-                "Download Cleaned Dataset",
-                data=cleaned_df.to_csv(index=False),
-                file_name="cleaned_dataset.csv",
-                mime="text/csv"
-            )
-
-
-# ==========================================
-# ML OPTIMIZATION
-# ==========================================
-
-elif page == "ML Optimization":
-
-    st.title("📈 Target-Driven ML Optimization")
-
-    st.caption(
-        "Identify the best data cleaning strategy "
-        "to improve machine learning performance."
-    )
-
-    if "original_df" not in st.session_state:
-
-        st.warning(
-            "Please upload a dataset on the Home page."
-        )
-
-    else:
-
-        df = st.session_state["original_df"]
-
-        st.subheader("Model Configuration")
-
-        st.info(
-            "Currently supports classification tasks."
-        )
-
-        col1, col2 = st.columns(2)
-        previous = st.session_state.get("ml_preferences", (None, "random_forest", 90))
-        columns = df.columns.tolist()
-
-        with col1:
-
-            target_column = st.selectbox(
-                "Select Target Column",
-                columns,
-                index=columns.index(previous[0]) if previous[0] in columns else None,
-                placeholder="Choose prediction column",
-                key="ml_target"
-            )
-
-        with col2:
-
-            algorithms = {
-                "Random Forest": "random_forest",
-                "Decision Tree": "decision_tree",
-                "Logistic Regression": "logistic_regression"
-            }
-
-            selected_algorithm = st.selectbox(
-                "Select ML Algorithm",
-                list(algorithms.keys()),
-                index=list(algorithms.values()).index(previous[1]) if previous[1] in algorithms.values() else 0,
-                key="ml_algorithm"
-            )
-
-            algorithm = algorithms[selected_algorithm]
-
-        desired_accuracy = st.slider(
-            "Desired Accuracy (%)",
-            min_value=1,
-            max_value=100,
-            value=previous[2],
-            step=1,
-            key="ml_goal"
-        )
-
-        st.caption(
-            "The desired accuracy is a goal, not a guaranteed result. "
-            "Use raw data for evaluation and remove identifiers or target-derived features first."
-        )
-
-        st.divider()
-
-        st.subheader("Optimization Strategies")
-
-        c1, c2, c3 = st.columns(3)
-
-        c1.info("Mean Imputation")
-        c2.info("Median Imputation")
-        c3.info("KNN Imputation")
-
-        st.write(
-            "The optimization engine compares these "
-            "strategies using validation performance."
-        )
-
-        if target_column is not None:
-
-            st.subheader("Target Column Analysis")
-
-            target_counts = (
-                df[target_column]
-                .value_counts()
-                .reset_index()
-            )
-
-            target_counts.columns = [
-                "Class", "Count"
-            ]
-
-            target_counts["Class"] = (
-                target_counts["Class"].astype(str)
-            )
-
-            c1, c2 = st.columns(2)
-
-            c1.metric(
-                "Unique Classes",
-                df[target_column].nunique()
-            )
-
-            c2.metric(
-                "Missing Target Values",
-                int(
-                    df[target_column].isna().sum()
-                )
-            )
-
-            fig = px.bar(
-                target_counts.head(30),
-                x="Class",
-                y="Count",
-                color="Class",
-                title="Target Class Distribution"
-            )
-
-            st.plotly_chart(
-                fig,
-                use_container_width=True
-            )
-
-        current_config = (
-            target_column,
-            algorithm,
-            desired_accuracy
-        )
-
-        st.session_state["ml_preferences"] = current_config
-        if st.session_state.get("ml_config") not in (None, current_config):
-            clear_ml_results()
-
-        if st.button(
-            "Start ML Optimization",
-            type="primary",
-            use_container_width=True
-        ):
-
-            clear_ml_results()
-
-            if target_column is None:
-
-                st.warning(
-                    "Please select a target column."
-                )
-
-            elif df[target_column].nunique() < 2:
-
-                st.error(
-                    "The target must contain at least "
-                    "two distinct classes."
-                )
-
-            else:
-
-                try:
-
-                    from ml_engine import optimize_dataset
-
-                    with st.spinner(
-                        "Comparing cleaning strategies..."
-                    ):
-
-                        result = optimize_dataset(
-                            df.copy(deep=True),
-                            target_column=target_column,
-                            algorithm=algorithm,
-                            target_accuracy=(
-                                desired_accuracy / 100
-                            ),
-                            context=st.session_state.get("ai_context")
-                        )
-
-                    # Preserve structured failures: insufficient samples can
-                    # legitimately trigger external dataset discovery.
-                    st.session_state["ml_result"] = result
-                    st.session_state["ml_config"] = current_config
-
-                    if result.get("error"):
-                        st.error(result["error"])
-                    else:
-                        st.success("Optimization completed!")
-                        try:
-                            with st.spinner("Preparing best-strategy cleaned CSV..."):
-                                st.session_state["optimized_cleaning_result"] = create_strategy_export(
-                                    df, target_column, result["best_strategy"],
-                                    st.session_state.get("ai_context")
-                                )
-                        except Exception as export_error:
-                            st.session_state["optimization_export_error"] = str(export_error)
-
-                except ModuleNotFoundError as e:
-
-                    st.warning(
-                        f"ML engine or dependency "
-                        f"not available: {e.name}"
-                    )
-
-                except Exception as e:
-
-                    st.error(
-                        f"Optimization failed: {e}"
-                    )
-
-        if (
-            "ml_result" in st.session_state
-            and st.session_state.get("ml_config")
-            == current_config
-            and not st.session_state["ml_result"].get("error")
-        ):
-
-            result = st.session_state["ml_result"]
-
-            st.divider()
-
-            st.subheader("Optimization Results")
-
-            c1, c2, c3 = st.columns(3)
-
-            c1.metric(
-                "Baseline Validation Accuracy",
-                format_percentage(
-                    result.get("baseline_accuracy")
-                )
-            )
-
-            c2.metric(
-                "Best Validation Accuracy",
-                format_percentage(
-                    result.get("best_accuracy")
-                )
-            )
-
-            c3.metric(
-                "Desired Accuracy",
-                f"{desired_accuracy}%"
-            )
-
-            baseline = result.get("baseline_accuracy")
-            best = result.get("best_accuracy")
-
-            if baseline is not None and best is not None:
-
-                st.metric(
-                    "Validation Accuracy Improvement",
-                    f"{(best - baseline) * 100:+.2f} pp"
-                )
-
-            st.subheader("Best Cleaning Strategy")
-
-            st.write(
-                str(
-                    result.get("best_strategy")
-                    or "N/A"
-                ).upper()
-            )
-
-            st.subheader("Validation F1 Scores")
-
-            c1, c2 = st.columns(2)
-
-            c1.metric(
-                "Baseline Macro F1",
-                format_percentage(
-                    result.get("baseline_f1")
-                )
-            )
-
-            c2.metric(
-                "Best Macro F1",
-                format_percentage(
-                    result.get("best_f1")
-                )
-            )
-
-            st.subheader("Validation Precision and Recall")
-            p1, p2 = st.columns(2)
-            p1.metric("Macro Precision", format_percentage(result.get("precision")))
-            p2.metric("Macro Recall", format_percentage(result.get("recall")))
-
-            st.subheader("Final Test Performance")
-
-            c1, c2 = st.columns(2)
-
-            c1.metric(
-                "Test Accuracy",
-                format_percentage(
-                    result.get("test_accuracy")
-                )
-            )
-
-            c2.metric(
-                "Test Macro F1 Score",
-                format_percentage(
-                    result.get("test_f1")
-                )
-            )
-
-            if result.get("test_accuracy") is None:
-
-                st.warning(
-                    "Final test performance is unavailable."
-                )
-
-            elif result.get("target_achieved"):
-
-                st.success(
-                    "Desired accuracy achieved "
-                    "on the held-out test dataset!"
-                )
-
-            else:
-
-                st.warning(
-                    "Desired accuracy was not achieved "
-                    "on the held-out test dataset."
-                )
-
-            st.subheader("Strategy Comparison")
-
-            strategies = result.get(
-                "strategy_results", []
-            )
-
-            if strategies:
-
-                comparison = pd.DataFrame(strategies)
-
-                st.dataframe(
-                    comparison,
-                    use_container_width=True
-                )
-
-                required_columns = {
-                    "strategy",
-                    "accuracy",
-                    "macro_f1"
-                }
-
-                if required_columns.issubset(
-                    comparison.columns
-                ):
-
-                    chart_data = comparison.copy()
-
-                    chart_data["accuracy"] = (
-                        pd.to_numeric(
-                            chart_data["accuracy"],
-                            errors="coerce"
-                        ) * 100
-                    )
-
-                    chart_data["macro_f1"] = (
-                        pd.to_numeric(
-                            chart_data["macro_f1"],
-                            errors="coerce"
-                        ) * 100
-                    )
-
-                    fig = px.bar(
-                        chart_data,
-                        x="strategy",
-                        y=["accuracy", "macro_f1"],
-                        barmode="group",
-                        title="Validation Performance Comparison",
-                        labels={"value": "Score (%)"}
-                    )
-
-                    fig.update_yaxes(range=[0, 100])
-
-                    st.plotly_chart(
-                        fig,
-                        use_container_width=True
-                    )
-
-            st.subheader("Limitations")
-
-            limitations = result.get(
-                "limitations", []
-            )
-
-            if limitations:
-
-                for limitation in limitations:
-
-                    st.write(f"• {limitation}")
-
-            else:
-
-                st.info(
-                    "No additional limitations reported."
-                )
-
-            if result.get("recommend_external_data"):
-
-                st.info(
-                    "Additional relevant datasets may help. "
-                    "Visit the Dataset Recommendations page."
-                )
-
-            if st.session_state.get("optimization_export_error"):
-                st.warning("The selected strategy was evaluated, but CSV recovery failed: "
-                           + st.session_state["optimization_export_error"])
-            show_optimized_export(st.session_state.get("optimized_cleaning_result"), "ml")
-
-        if st.session_state.get("ml_config") == current_config:
-            failed = st.session_state.get("ml_result", {})
-            if failed.get("error"):
-                st.warning("ML evaluation unavailable: " + str(failed["error"]))
-                for limitation in failed.get("limitations", []):
-                    st.write(f"• {limitation}")
-                if failed.get("recommend_external_data"):
-                    st.info("Open Dataset Recommendations to discover additional data.")
-                st.caption("Smart Cleaning is still available without a target column.")
-
-
-# ==========================================
-# DATASET RECOMMENDATIONS
-# ==========================================
-
-
-elif page == "Dataset Recommendations":
-
-    st.title("🌐 AI Dataset Understanding & Recommendations")
-
-    st.caption(
-        "Understand your dataset and discover relevant "
-        "external datasets using Gemini AI and Kaggle."
-    )
-
-    if "original_df" not in st.session_state:
-
-        st.warning(
-            "Please upload a dataset on the Home page."
-        )
-
-    else:
-
-        df = st.session_state["original_df"]
-
-        st.subheader("Dataset Information")
-
-        c1, c2, c3 = st.columns(3)
-
-        c1.metric("Rows", len(df))
-        c2.metric("Columns", len(df.columns))
-        c3.metric(
-            "Missing Values",
-            int(df.isna().sum().sum())
-        )
-
-        ai_preferences = st.session_state.get("ai_preferences", ("", None))
-        purpose = st.text_area(
-            "Dataset Purpose (Optional)",
-            value=ai_preferences[0],
-            key="ai_purpose",
-            placeholder=(
-                "Example: Predict employee performance "
-                "using demographic and employment data."
-            )
-        )
-
-        target_options = [None] + df.columns.tolist()
-
-        target_column = st.selectbox(
-            "Target Column (Optional)",
-            target_options,
-            index=target_options.index(ai_preferences[1]) if ai_preferences[1] in target_options else 0,
-            format_func=lambda x: (
-                "Not selected" if x is None else x
-            ),
-            key="ai_target"
-        )
-        st.session_state["ai_preferences"] = (purpose, target_column)
-
-        metadata = {
-            "columns": df.columns.tolist(),
-            "dtypes": df.dtypes.astype(str).to_dict(),
-            "rows": len(df),
-            "column_count": len(df.columns),
-            "purpose": purpose,
-            "target_column": target_column
-        }
-
-        st.divider()
-
-        st.subheader("AI Dataset Understanding")
-        st.caption("Live analysis sends filtered column metadata and your entered purpose to Gemini. Do not enter personal or confidential information.")
-
-        if st.button(
-            "Analyze Dataset with Gemini",
-            type="primary",
-            use_container_width=True
-        ):
-
-            # Keep previously successful context if a live refresh fails.
-            previous_context = st.session_state.get("ai_context")
-
-            try:
-
-                from ai_recommendation import understand_dataset
-
-                with st.spinner(
-                    "Gemini is analyzing dataset metadata..."
-                ):
-
-                    result = understand_dataset(metadata)
-
-                if result.get("error"):
-
-                    st.warning(result["error"])
-
-                else:
-
-                    if result != previous_context:
-                        clear_analysis_results()
-                        st.info("AI context updated. Rerun detection, cleaning and ML optimization for refreshed results.")
-                    st.session_state["ai_context"] = result
-                    st.session_state["ai_context_inputs"] = (purpose, target_column)
-
-                    st.success(
-                        "AI dataset analysis completed!"
-                    )
-
-            except ModuleNotFoundError as e:
-
-                st.warning(
-                    f"AI module or dependency "
-                    f"not available: {e.name}"
-                )
-
-            except Exception as e:
-
-                st.error(f"AI analysis failed: {e}")
-
-        if "ai_context" in st.session_state:
-
-            context = st.session_state["ai_context"]
-            if st.session_state.get("ai_context_inputs") != (purpose, target_column):
-                st.caption("Showing the last successful AI analysis. Click Analyze to refresh it with the current inputs.")
-
-            c1, c2 = st.columns(2)
-
-            c1.metric(
-                "Detected Domain",
-                context.get("domain") or "Unknown"
-            )
-
-            c2.metric(
-                "Possible ML Task",
-                context.get("possible_task") or "Unknown"
-            )
-
-            st.subheader("Dataset Purpose")
-
-            st.write(
-                context.get("purpose")
-                or "Purpose not identified."
-            )
-
-            st.subheader("Attribute Understanding")
-
-            attributes = context.get("attributes", [])
-
-            if attributes:
-                st.write(attributes)
-            else:
-                st.info("No attributes identified.")
-
-            st.subheader("Suggested Logical Rules")
-
-            rules = context.get("logical_rules", [])
+            st.markdown("#### AI-Generated Logical Rules")
+            rules = result.get("logical_rules") or []
 
             if rules:
-
-                for rule in rules:
-                    st.write(rule)
-
-                st.warning(
-                    "AI-generated rules are suggestions "
-                    "and must be verified before applying "
-                    "any corrections."
-                )
-
+                for index, rule in enumerate(rules, 1):
+                    st.write(f"{index}. {rule}")
+                st.caption("Suggested rules require validation before correction.")
             else:
-
-                st.info("No logical rules suggested.")
-
-        st.divider()
-
-        st.subheader("External Dataset Recommendations")
-
-        ml_result = st.session_state.get("ml_result")
-
-        if ml_result is None:
-
-            st.info(
-                "Complete ML Optimization first to "
-                "determine whether additional data is needed."
-            )
-
-        elif not ml_result.get("recommend_external_data"):
-
-            if ml_result.get("error"):
-                st.warning("ML evaluation unavailable: " + str(ml_result["error"]))
-            else:
-                st.info("The implemented ML checks have not identified a need for additional datasets.")
+                st.info("No logical rules identified.")
 
         else:
-
-            limitations = ml_result.get("limitations", [])
-            config = st.session_state.get("ml_config") or (None, None, None)
-            search_config = (purpose, config[0] or target_column)
-            if st.session_state.get("recommendation_config") != search_config:
-                st.session_state.pop("recommendation_result", None)
-                st.session_state.pop("recommendation_config", None)
-
-            st.warning(
-                "The optimization engine has identified "
-                "limitations that additional data may help address."
-            )
-
-            for limitation in limitations:
-
-                st.write(f"• {limitation}")
-
-            if st.button(
-                "Find Relevant Datasets",
-                type="primary",
-                use_container_width=True
-            ):
-
-                st.session_state.pop(
-                    "recommendation_result", None
-                )
-
-                try:
-
-                    from ai_recommendation import recommend_datasets
-
-                    search_metadata = metadata.copy()
-
-                    ml_config = st.session_state.get("ml_config")
-
-                    if ml_config:
-                        search_metadata["target_column"] = ml_config[0]
-
-                    with st.spinner(
-                        "Searching for relevant datasets..."
-                    ):
-
-                        result = recommend_datasets(
-                            search_metadata,
-                            limitations
-                        )
-
-                    if result.get("error"):
-
-                        st.warning(result["error"])
-
-                    else:
-
-                        st.session_state["recommendation_result"] = result
-                        st.session_state["recommendation_config"] = search_config
-
-                except ModuleNotFoundError as e:
-
-                    st.warning(
-                        f"Recommendation module or dependency "
-                        f"not available: {e.name}"
-                    )
-
-                except Exception as e:
-
-                    st.error(
-                        f"Dataset search failed: {e}"
-                    )
-
-            if "recommendation_result" in st.session_state:
-
-                result = st.session_state[
-                    "recommendation_result"
-                ]
-
-                recommendations = result.get(
-                    "recommendations", []
-                )
-
-                if recommendations:
-
-                    for dataset in recommendations:
-
-                        with st.container(border=True):
-
-                            st.subheader(
-                                dataset.get("name", "Dataset")
-                            )
-
-                            st.caption(
-                                dataset.get("source", "Kaggle")
-                            )
-
-                            st.metric(
-                                "Metadata Similarity",
-                                f"{dataset.get('relevance_score', 0):.2f}%"
-                            )
-
-                            st.write(
-                                dataset.get("description", "")
-                            )
-
-                            st.write(
-                                dataset.get("reason", "")
-                            )
-
-                            url = dataset.get("url", "")
-
-                            if url.startswith("https://"):
-
-                                st.link_button(
-                                    "View Dataset",
-                                    url
-                                )
-
-                else:
-
-                    st.info(
-                        "No relevant datasets were found."
-                    )
-
-            st.caption(
-                "Similarity is textual relevance, not compatibility or predicted accuracy. "
-                "Verify the columns, labels and license. External datasets are not automatically merged."
-            )
+            show_backend_result(result, "dataset understanding")
 
 
-
-# ==========================================
-# EXPORT RESULTS
-# ==========================================
-
-
-elif page == "Export Results":
-
-    st.title("📥 Export Results")
-
-    st.caption(
-        "Download your datasets, correction history "
-        "and analysis reports."
-    )
-
-    if "original_df" not in st.session_state:
-
-        st.warning(
-            "Please upload a dataset on the Home page."
-        )
-
+def page_quality() -> None:
+    workspace_header()
+    workspace_page_title("Data", "Inspect returned validation findings and cell-level errors.", "quality")
+    df = current_frame()
+    if df is None:
+        unavailable("Upload a CSV before requesting data-quality analysis.", "No dataset loaded")
+        return
+    st.markdown(f"<div class='subtle-note'>Current dataset · <b>{escape_html(st.session_state.dataset_name)}</b> · {len(df):,} rows × {len(df.columns):,} columns</div>", unsafe_allow_html=True)
+    if st.button("Run error detection", key="run_detection", type="primary"):
+        result, err = call_backend("cleaning", "detect_errors", df.copy(deep=True), context=st.session_state.get("ai_context"))
+        st.session_state.detect_result = result
+        st.session_state.last_backend_error = err
+    result = st.session_state.detect_result
+    if result is None:
+        if st.session_state.last_backend_error:
+            unavailable(st.session_state.last_backend_error)
+        else:
+            unavailable("The error-detection backend has not returned findings. Connect cleaning.detect_errors(df, context=None) to populate this section.", "No quality results yet")
+        return
+    score = metric_value(result, ["quality_score", "score", "data_quality_score"])
+    if isinstance(score, (int, float)) and 0 <= float(score) <= 100:
+        st.markdown(f"<div class='quality-ring' style='--score:{float(score)}'><div><b>{float(score):g}</b><small>QUALITY</small></div></div>", unsafe_allow_html=True)
     else:
+        st.markdown("<div class='subtle-note'>A quality score will appear only if returned by the connected backend.</div>", unsafe_allow_html=True)
+    if isinstance(result, dict):
+        conformity = result.get("statistical_conformity")
+        if conformity is not None:
+            st.metric("Statistical conformity (all cells)", f"{conformity:.2f}%")
+        counts = [("Missing", "missing_count"), ("Duplicates", "duplicate_count"), ("Corrupted", "corrupted_count"), ("Inconsistent", "inconsistent_count"), ("Logical flags", "logical_error_count"), ("Potential outliers", "outlier_count")]
+        for start in (0, 3):
+            for col, (label, key) in zip(st.columns(3), counts[start:start+3]):
+                col.metric(label, result.get(key, 0))
+        if result.get("outlier_count"):
+            st.warning("Potential outliers require review even when structural quality is 100%. Unusual values are not necessarily errors.")
+        st.caption("Quality measures completeness, uniqueness, consistency and validity under available rules; Gemini flags may require confirmation.")
+    st.markdown("### Error findings")
+    findings = findings_frame(result)
+    if findings is not None:
+        filterable = [column for column in findings.columns if findings[column].nunique(dropna=False) > 1 and findings[column].nunique(dropna=False) <= 40]
+        filtered = findings
+        if filterable:
+            filter_column = st.selectbox("Filter findings by", ["All findings", *map(str, filterable)], key="quality_filter_column")
+            if filter_column != "All findings":
+                values = sorted(findings[filter_column].fillna("(missing)").astype(str).unique().tolist())
+                selected = st.multiselect("Values", values, default=values, key="quality_filter_values")
+                filtered = findings[findings[filter_column].fillna("(missing)").astype(str).isin(selected)]
+        st.dataframe(filtered, use_container_width=True, hide_index=True)
+        # Only annotate cells when the backend explicitly supplies zero-based row_index/column pairs.
+        row_key = next((c for c in findings.columns if str(c).lower() == "row_index"), None)
+        column_key = next((c for c in findings.columns if str(c).lower() == "column"), None)
+        if row_key and column_key:
+            preview = df.head(100)
+            marked: set[tuple[int, str]] = set()
+            for _, finding in findings.iterrows():
+                try:
+                    row_index = int(finding[row_key])
+                    column_name = str(finding[column_key])
+                    if 0 <= row_index < len(preview) and column_name in preview.columns:
+                        marked.add((row_index, column_name))
+                except (TypeError, ValueError):
+                    continue
+            if marked:
+                styles = pd.DataFrame("", index=preview.index, columns=preview.columns)
+                for row_index, column_name in marked:
+                    styles.iloc[row_index, styles.columns.get_loc(column_name)] = "background-color: rgba(251,113,133,.2); color: #fff"
+                st.markdown("#### Cells identified by backend findings")
+                st.dataframe(preview.style.apply(lambda _: styles, axis=None), use_container_width=True, hide_index=True)
+    else:
+        show_backend_result(result, "quality analysis")
+    st.caption("No quality score or error count is inferred by the frontend.")
 
-        df = st.session_state["original_df"]
 
-        cleaning_result = st.session_state.get(
-            "cleaning_result"
-        )
-
-        ml_result = st.session_state.get(
-            "ml_result"
-        )
-
-        detection_result = st.session_state.get(
-            "detection_result"
-        )
-
-        # Original dataset
-
-        st.subheader("1. Original Dataset")
-
-        with st.container(border=True):
-
-            c1, c2 = st.columns(2)
-
-            c1.metric("Rows", len(df))
-            c2.metric("Columns", len(df.columns))
-
-            st.caption(
-                "The original dataset remains unchanged."
-            )
-
-            st.download_button(
-                "Download Original Dataset",
-                data=df.to_csv(index=False),
-                file_name="original_dataset.csv",
-                mime="text/csv",
-                use_container_width=True
-            )
-
-        # Cleaned dataset
-
-        st.subheader("2. Cleaned Dataset")
-
-        if cleaning_result is not None:
-
-            cleaned_df = cleaning_result["cleaned_df"]
-
-            with st.container(border=True):
-
-                c1, c2, c3 = st.columns(3)
-
-                c1.metric(
-                    "Original Rows",
-                    len(df)
-                )
-
-                c2.metric(
-                    "Cleaned Rows",
-                    len(cleaned_df)
-                )
-
-                c3.metric(
-                    "Quality Score",
-                    f"{cleaning_result['quality_after']:.2f}%"
-                )
-
-                st.download_button(
-                    "Download Cleaned Dataset",
-                    data=cleaned_df.to_csv(index=False),
-                    file_name="cleaned_dataset.csv",
-                    mime="text/csv",
-                    use_container_width=True
-                )
-
+def page_cleaning() -> None:
+    workspace_header()
+    workspace_page_title("Smart", "Review backend-generated corrections before exporting.", "cleaning")
+    df = current_frame()
+    if df is None:
+        unavailable("Upload a CSV before cleaning.", "No dataset loaded")
+        return
+    st.markdown("#### Cleaning configuration")
+    a, b = st.columns([1, 1], vertical_alignment="bottom")
+    with a:
+        strategy = st.selectbox("Missing-value strategy", ["median", "mean", "knn"], format_func=lambda x: {"median":"Median", "mean":"Mean", "knn":"KNN"}[x], key="clean_strategy")
+    with b:
+        pending_target = st.session_state.pop("ml_requested_clean_target", None)
+        if pending_target in df.columns:
+            st.session_state["clean_target"] = pending_target
+        target = st.selectbox("Target column (optional)", ["— None —", *df.columns.astype(str).tolist()], key="clean_target")
+    if st.button("Apply cleaning strategy", key="apply_cleaning", type="primary"):
+        target_col = None if target == "— None —" else target
+        result, err = call_backend("cleaning", "clean_dataset", df.copy(deep=True), strategy=strategy, target_column=target_col, context=st.session_state.get("ai_context"))
+        st.session_state.clean_result = result
+        st.session_state["review_clean_target"] = target_col
+        st.session_state["review_revision"] = st.session_state.get("review_revision", 0) + 1
+        st.session_state.cleaned_df = None
+        st.session_state.ml_cleaning_strategy = st.session_state.active_clean_strategy
+        for key in ("ml_result","ml_trained","ml_config","ml_validation_hash","recommendation_result"):
+            st.session_state.pop(key, None)
+        init_state()
+        st.session_state.last_backend_error = err
+        cleaned = dataframe_from_result(result) if result is not None else None
+        if cleaned is not None:
+            st.session_state.cleaned_df = cleaned
+            st.session_state.ml_cleaning_strategy = strategy
+    if st.button("Return to ML Optimization", key="return_ml"):
+        st.session_state.navigation_request = "ML Optimization"
+        st.rerun()
+    if st.session_state.clean_result is None:
+        if st.session_state.last_backend_error:
+            unavailable(st.session_state.last_backend_error)
         else:
-
-            st.info(
-                "Complete Smart Cleaning to download "
-                "the cleaned dataset."
-            )
-
-        # Correction report
-
-        st.subheader("3. Correction History")
-
-        if cleaning_result is not None:
-
-            corrections = cleaning_result.get(
-                "corrections", []
-            )
-
-            if corrections:
-
-                correction_df = pd.DataFrame(corrections)
-
-                st.dataframe(
-                    correction_df,
-                    use_container_width=True
-                )
-
-                st.download_button(
-                    "Download Correction Report",
-                    data=correction_df.to_csv(index=False),
-                    file_name="correction_report.csv",
-                    mime="text/csv",
-                    use_container_width=True
-                )
-
+            unavailable("Cleaning is not run automatically. Connect cleaning.clean_dataset(df, strategy='median', target_column=None, context=None) to return a cleaned dataset.", "Cleaning backend not connected")
+        st.markdown("#### Original dataset preview")
+        st.dataframe(df.head(12), use_container_width=True, hide_index=True)
+        return
+    if isinstance(st.session_state.cleaned_df, pd.DataFrame):
+        st.markdown("#### Optional outlier recovery")
+        protected = {st.session_state.get("review_clean_target"), (st.session_state.get("ml_selection") or {}).get("target"), None if target == "— None —" else target}
+        protected.discard(None)
+        if not protected:
+            st.info("Select a target column to protect it before reviewing outlier replacements (or confirm this dataset has no target).")
+        confirmed = bool(protected) or st.checkbox("This dataset has no target column", key="review_no_target")
+        if confirmed:
+            suggestions, err = call_backend("cleaning", "outlier_suggestions", st.session_state.cleaned_df, protected_columns=protected, context=st.session_state.get("ai_context"))
+            if err:
+                st.warning(err)
+            elif suggestions:
+                st.caption("These are estimates, not verified values. Approved edits affect the active CSV after activation, not the independent ML evaluation.")
+                labels = [f"Row {e['row_id']} · {e['column']}: {e['original_value']} → {e['corrected_value']:.6g}" for e in suggestions]
+                chosen = st.multiselect("Approve individual replacements", range(len(labels)), format_func=lambda i: labels[i], key=f"review_choices_{st.session_state.get('review_revision',0)}")
+                if st.button("Apply approved replacements", disabled=not chosen, key="apply_review"):
+                    updated, err = call_backend("cleaning", "apply_outlier_review", st.session_state.clean_result, [(suggestions[i]['row_id'], suggestions[i]['column']) for i in chosen], protected_columns=protected, context=st.session_state.get("ai_context"))
+                    if err:
+                        st.error(err)
+                    else:
+                        st.session_state.clean_result = updated
+                        st.session_state.cleaned_df = updated['cleaned_df']
+                        st.session_state.review_revision += 1
+                        st.rerun()
             else:
-
-                st.info("No corrections recorded.")
-
+                st.caption("No eligible outlier replacements found.")
+    if isinstance(st.session_state.cleaned_df, pd.DataFrame):
+        st.caption("Apply the cleaned copy to all workspace tools. The original upload remains available. ML evaluation uses train-only preprocessing on original data.")
+        c1, c2 = st.columns(2)
+        with c1:
+            if st.button("Use Cleaned Dataset", key="activate_cleaned", type="primary"):
+                activate_dataset()
+        with c2:
+            if st.button("Use Cleaned Dataset & Continue to ML", key="activate_cleaned_ml", type="primary"):
+                activate_dataset(go_ml=True)
+    left, right = st.columns(2)
+    with left:
+        st.markdown("#### Active dataset before cleaning")
+        st.dataframe(df.head(12), use_container_width=True, hide_index=True)
+    with right:
+        st.markdown("#### Cleaned dataset")
+        cleaned = st.session_state.cleaned_df
+        if cleaned is None:
+            st.info("The backend returned a result, but no DataFrame was found in the return value. The result is shown below without assuming a cleaned preview format.")
+            show_backend_result(st.session_state.clean_result, "cleaning")
         else:
+            st.dataframe(cleaned.head(12), use_container_width=True, hide_index=True)
+    st.markdown("#### Correction history and explanations")
+    result = st.session_state.clean_result
+    a,b = st.columns(2)
+    a.metric("Quality before", f"{result['quality_before']:.2f}%")
+    b.metric("Quality after", f"{result['quality_after']:.2f}%")
+    st.dataframe(pd.DataFrame(result.get("corrections", [])), use_container_width=True)
+    st.markdown("#### Uncertain values requiring review")
+    st.dataframe(pd.DataFrame(result.get("uncertain_errors", [])), use_container_width=True)
 
-            st.info("Cleaning results are not available.")
 
-        # Uncertain errors
+def page_ml() -> None:
+    workspace_header()
+    workspace_page_title("ML", "Train, validate, and confirm on independent data.", "optimization")
+    from ml_page import render_ml_page
+    render_ml_page()
 
-        st.subheader("4. Manual Review Report")
 
-        if cleaning_result is not None:
+def page_recommendations() -> None:
+    workspace_header()
+    workspace_page_title("Dataset", "Discover relevant datasets returned by the recommendation backend.", "recommendations")
+    df = current_frame()
+    if df is None:
+        unavailable("Upload a CSV before requesting dataset recommendations.", "No dataset loaded")
+        return
+    limitations: Any = None
+    if st.session_state.ml_result is not None:
+        limitations = metric_value(st.session_state.ml_result, ["limitations", "warnings", "dataset_limitations"])
+    purpose = st.text_input("Dataset purpose (optional, non-sensitive)", value=str((st.session_state.get("ai_context") or {}).get("purpose", "")), key="discovery_purpose")
+    if st.button("Find dataset recommendations", key="find_recommendations", type="primary"):
+        search_meta = metadata((st.session_state.get("ml_selection") or {}).get("target"))
+        search_meta["purpose"] = purpose or search_meta["purpose"]
+        result, err = call_backend("ai_recommendation", "recommend_datasets", search_meta, limitations or [])
+        st.session_state.recommendation_result = result
+        st.session_state.last_backend_error = err
+    result = st.session_state.recommendation_result
+    if result is None:
+        unavailable(st.session_state.last_backend_error or "Connect ai_recommendation.recommend_datasets(metadata, limitations) to show genuine suggestions. No recommendation cards are fabricated.", "Recommendation backend unavailable" if st.session_state.last_backend_error else "No recommendations returned")
+        return
+    entries = result if isinstance(result, list) else result.get("recommendations", []) if isinstance(result, dict) else []
+    if not entries:
+        show_backend_result(result, "recommendations")
+        st.info("The backend returned no recommendation entries in a recognized list format.")
+        return
+    for start in range(0, len(entries), 3):
+        cols = st.columns(3)
+        for col, entry in zip(cols, entries[start:start+3]):
+            if not isinstance(entry, dict):
+                continue
+            title = entry.get("title") or entry.get("name") or "Dataset recommendation"
+            description = entry.get("description", "")
+            reason = entry.get("reason") or entry.get("recommendation_reason", "")
+            relevance = entry.get("relevance") or entry.get("relevance_score")
+            url = entry.get("url") or entry.get("link")
+            with col:
+                st.markdown(f"<div class='recommend-card'><div class='kaggle-mark'>KAGGLE <span>DATASET</span></div><h3>{escape_html(title)}</h3><p>{escape_html(description)}</p><div class='recommend-reason'>{escape_html(reason)}</div>{f'<div class=\"relevance\">RELEVANCE <b>{float(relevance):g}%</b></div>' if isinstance(relevance,(int,float)) and 0<=float(relevance)<=100 else ''}</div>", unsafe_allow_html=True)
+                if isinstance(url, str) and url.startswith(("https://", "http://")):
+                    st.link_button("Open dataset ↗", url, use_container_width=True)
+    st.caption("Recommendation titles, relevance and external links are sourced from the backend response.")
 
-            uncertain = cleaning_result.get(
-                "uncertain_errors", []
-            )
 
-            if uncertain:
-
-                review_df = pd.DataFrame(uncertain)
-
-                st.dataframe(
-                    review_df,
-                    use_container_width=True
-                )
-
-                st.download_button(
-                    "Download Manual Review Report",
-                    data=review_df.to_csv(index=False),
-                    file_name="manual_review.csv",
-                    mime="text/csv",
-                    use_container_width=True
-                )
-
-            else:
-
-                st.success(
-                    "No uncertain errors reported."
-                )
-
+def page_export() -> None:
+    workspace_header()
+    workspace_page_title("Export", "Download only source data and results that actually exist.", "results")
+    df = current_frame()
+    if df is None:
+        unavailable("Upload a CSV to enable source-data export.", "No dataset loaded")
+        return
+    st.markdown("### Dataset exports")
+    a, b = st.columns(2)
+    with a:
+        original_bytes = st.session_state.dataset_source_bytes
+        if original_bytes is None:
+            original_bytes = df.to_csv(index=False).encode("utf-8")
+        st.download_button("Download original CSV", original_bytes, file_name=Path(st.session_state.dataset_name or "dataset.csv").name.replace(" · synthetic sample", ""), mime="text/csv", key="download_original")
+    with b:
+        cleaned = st.session_state.cleaned_df
+        if cleaned is None and st.session_state.active_version:
+            cleaned = df
+        if isinstance(cleaned, pd.DataFrame):
+            st.download_button("Download cleaned CSV", cleaned.to_csv(index=False).encode("utf-8"), file_name="cleaned_" + Path(st.session_state.dataset_name or "dataset.csv").name.replace(" · synthetic sample", ""), mime="text/csv", key="download_cleaned")
         else:
+            st.button("Cleaned CSV unavailable", disabled=True, key="cleaned_unavailable")
+            st.caption("A cleaned file appears here only after a backend returns a cleaned DataFrame.")
+    st.download_button("Download active dataset CSV", df.to_csv(index=False).encode("utf-8"), file_name="active_dataset.csv", mime="text/csv", key="download_active")
+    st.markdown("### Correction report")
+    report = st.session_state.clean_result or st.session_state.applied_clean_report
+    if report is None:
+        st.info("No cleaning result is available to export as a correction report.")
+    elif isinstance(report, pd.DataFrame):
+        st.download_button("Download correction report", report.to_csv(index=False).encode("utf-8"), file_name="correction_report.csv", mime="text/csv", key="download_report")
+    else:
+        report_json = json.dumps({k:v for k,v in report.items() if k!="cleaned_df"}, default=str, indent=2).encode("utf-8")
+        st.download_button("Download correction report (JSON)", report_json, file_name="correction_report.json", mime="application/json", key="download_report_json")
+    if isinstance(report, dict):
+        for key, label, filename in [
+            ("corrections","Download correction history CSV","correction_report.csv"),
+            ("uncertain_errors","Download manual review CSV","manual_review.csv")]:
+            if report.get(key):
+                st.download_button(label, pd.DataFrame(report[key]).to_csv(index=False), filename, "text/csv", key="export_"+key)
+    if isinstance(st.session_state.detect_result, dict) and st.session_state.detect_result.get("errors"):
+        st.download_button("Download error detection CSV", pd.DataFrame(st.session_state.detect_result["errors"]).to_csv(index=False), "error_detection_report.csv", "text/csv", key="export_detect")
+    st.markdown("### Quality comparison")
+    quality = st.session_state.detect_result
+    cleaning = st.session_state.clean_result or st.session_state.applied_clean_report
+    if isinstance(cleaning, dict):
+        a,b=st.columns(2)
+        a.metric("Quality before", f"{cleaning['quality_before']:.2f}%")
+        b.metric("Quality after", f"{cleaning['quality_after']:.2f}%")
+    if quality is not None and cleaning is not None:
+        st.markdown("<div class='subtle-note'>Before-and-after data returned by the connected backends:</div>", unsafe_allow_html=True)
+        st.markdown("**Detection result**")
+        show_backend_result(quality, "quality results")
+        st.markdown("**Cleaning result**")
+        show_backend_result(cleaning, "cleaning results")
+    else:
+        st.info("Before-and-after quality results are not yet available; this comparison is not inferred by the frontend.")
+    st.markdown("### ML results")
+    if st.session_state.ml_result is not None:
+        result = {k:v for k,v in st.session_state.ml_result.items() if k != "_finalize"}
+        show_backend_result(result, "ML results")
+        payload = json.dumps(result, default=lambda x: x.to_dict(orient="records") if isinstance(x,pd.DataFrame) else str(x), indent=2).encode("utf-8")
+        st.download_button("Download ML results JSON", payload, file_name="ml_results.json", mime="application/json", key="download_ml")
+    else:
+        st.info("No actual ML results have been returned.")
 
-            st.info("Complete Smart Cleaning first.")
 
-        # Error detection report
+def render_workspace() -> None:
+    install_theme(workspace=True)
+    workspace_sidebar()
+    page = st.session_state.workspace_page
+    dispatch = {
+        "Home": page_home,
+        "Dataset Overview": page_overview,
+        "Data Quality": page_quality,
+        "Smart Cleaning": page_cleaning,
+        "ML Optimization": page_ml,
+        "Dataset Recommendations": page_recommendations,
+        "Export Results": page_export,
+    }
+    dispatch.get(page, page_home)()
 
-        st.subheader("5. Error Detection Report")
 
-        if detection_result is not None:
-
-            errors = detection_result.get("errors", [])
-
-            if errors:
-
-                error_df = pd.DataFrame(errors)
-
-                st.dataframe(
-                    error_df,
-                    use_container_width=True
-                )
-
-                st.download_button(
-                    "Download Error Detection Report",
-                    data=error_df.to_csv(index=False),
-                    file_name="error_detection_report.csv",
-                    mime="text/csv",
-                    use_container_width=True
-                )
-
-            else:
-
-                st.info("No detailed errors reported.")
-
-        else:
-
-            st.info(
-                "Run Advanced Detection from "
-                "the Data Quality page."
-            )
-
-        # ML performance report
-
-        st.subheader("6. ML Performance Report")
-
-        if ml_result is not None and not ml_result.get("error"):
-
-            ml_config = st.session_state.get(
-                "ml_config", (None, None, None)
-            )
-
-            report = pd.DataFrame([{
-
-                "Target Column": ml_config[0],
-
-                "Algorithm": ml_config[1],
-
-                "Baseline Validation Accuracy (%)":
-                    format_percentage(
-                        ml_result.get("baseline_accuracy")
-                    ),
-
-                "Best Validation Accuracy (%)":
-                    format_percentage(
-                        ml_result.get("best_accuracy")
-                    ),
-
-                "Baseline Macro F1 (%)":
-                    format_percentage(
-                        ml_result.get("baseline_f1")
-                    ),
-
-                "Best Macro F1 (%)":
-                    format_percentage(
-                        ml_result.get("best_f1")
-                    ),
-
-                "Validation Macro Precision (%)":
-                    format_percentage(ml_result.get("precision")),
-
-                "Validation Macro Recall (%)":
-                    format_percentage(ml_result.get("recall")),
-
-                "Final Test Accuracy (%)":
-                    format_percentage(
-                        ml_result.get("test_accuracy")
-                    ),
-
-                "Final Test F1 (%)":
-                    format_percentage(
-                        ml_result.get("test_f1")
-                    ),
-
-                "Desired Accuracy (%)":
-                    format_percentage(
-                        ml_result.get("target_accuracy")
-                    ),
-
-                "Best Strategy":
-                    ml_result.get("best_strategy"),
-
-                "Target Achieved":
-                    ml_result.get("target_achieved"),
-
-                "Limitations":
-                    "; ".join(
-                        map(
-                            str,
-                            ml_result.get("limitations", [])
-                        )
-                    )
-
-            }])
-
-            st.dataframe(
-                report.T,
-                use_container_width=True
-            )
-
-            st.download_button(
-                "Download ML Performance Report",
-                data=report.to_csv(index=False),
-                file_name="ml_performance_report.csv",
-                mime="text/csv",
-                use_container_width=True
-            )
-
-            strategies = ml_result.get(
-                "strategy_results", []
-            )
-
-            if strategies:
-
-                strategy_df = pd.DataFrame(strategies)
-
-                st.download_button(
-                    "Download Strategy Comparison",
-                    data=strategy_df.to_csv(index=False),
-                    file_name="strategy_comparison.csv",
-                    mime="text/csv",
-                    use_container_width=True
-                )
-
-        else:
-
-            if ml_result is not None and ml_result.get("error"):
-                st.warning("ML performance report unavailable: " + str(ml_result["error"]))
-            else:
-                st.info("Complete ML Optimization to generate the performance report.")
-
-        st.subheader("7. Best-Strategy Dataset")
-        optimized = st.session_state.get("optimized_cleaning_result")
-        if optimized is not None:
-            config = st.session_state.get("ml_config", (None, None, None))
-            st.caption(f"Optimization target: {config[0]} | Algorithm: {config[1]}")
-            show_optimized_export(optimized, "reports")
-        else:
-            st.info("Run a successful ML optimization to prepare this dataset.")
-
-        st.subheader("8. External Dataset Recommendations")
-        discovery = st.session_state.get("recommendation_result") or {}
-        if discovery.get("recommendations"):
-            st.download_button(
-                "Download Dataset Recommendations",
-                pd.DataFrame(discovery["recommendations"]).to_csv(index=False),
-                file_name="dataset_recommendations.csv",
-                mime="text/csv"
-            )
-        else:
-            st.info("No external dataset recommendations to export yet.")
-
-        st.divider()
-
-        st.caption(
-            "DataRevive AI | Original data preservation "
-            "and transparent correction tracking"
-        )
-
+if st.session_state.route == "landing":
+    render_landing()
+elif st.session_state.route == "login":
+    render_auth()
+elif st.session_state.get("authenticated") and st.session_state.route == "workspace":
+    render_workspace()
+else:
+    st.session_state.route = "login"
+    render_auth()

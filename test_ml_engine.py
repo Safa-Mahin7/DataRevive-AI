@@ -95,3 +95,96 @@ def test_categorical():
 
 def test_perfect_metrics():
     assert all(v==1 for v in calculate_metrics([0,1,0,1],[0,1,0,1]).values())
+
+
+def test_naive_bayes(data):
+    r=optimize_dataset(data,'target','naive_bayes')
+    assert r['error'] is None and set(r)==KEYS
+
+
+def test_external_validation(data):
+    from ml_engine import evaluate_dataset_report
+    train=data.iloc[:400].copy(); external=data.iloc[400:].copy()
+    r=evaluate_dataset_report(train,'target','naive_bayes',validation_df=external,optimize=True)
+    assert r['error'] is None, r['error']
+    m=r['reports']['validation']; matrix=np.array(m['confusion_matrix'])
+    assert matrix.sum()==len(external)
+    assert np.isclose(matrix.trace()/matrix.sum(),m['accuracy'])
+    assert r['test_accuracy'] is None
+    assert np.array(r['_finalize']()['confusion_matrix']).sum()==r['split_sizes']['test']
+
+
+def test_external_reject_overlap(data):
+    from ml_engine import evaluate_dataset_report
+    r=evaluate_dataset_report(data,'target','naive_bayes',validation_df=data.copy())
+    assert 'overlap' in r['error']
+
+
+def test_external_reject_schema(data):
+    from ml_engine import evaluate_dataset_report
+    r=evaluate_dataset_report(data,'target','naive_bayes',validation_df=data.drop(columns='target'))
+    assert 'columns' in r['error']
+
+
+def test_sequential_validation(data, monkeypatch):
+    from ml_engine import train_model, validate_model
+    state=train_model(data,'target','naive_bayes')
+    def fail(*args,**kwargs): raise AssertionError('Validation must not refit')
+    monkeypatch.setattr(state['pipeline'],'fit',fail)
+    r=validate_model(state)
+    m=r['reports']['validation']; matrix=np.array(m['confusion_matrix'])
+    assert m['correct_predictions']==matrix.trace()
+    assert m['total_predictions']==matrix.sum()
+    assert m['correct_predictions']+m['incorrect_predictions']==m['total_predictions']
+    assert m['accuracy']==m['correct_predictions']/m['total_predictions']
+    assert r['test_accuracy'] is None
+
+
+def test_sequential_external(data):
+    from ml_engine import train_model, validate_model
+    state=train_model(data.iloc[:400],'target','naive_bayes',external=True)
+    assert state['b'] is None
+    r=validate_model(state,data.iloc[400:]); assert r['reports']['validation']['total_predictions']==len(data.iloc[400:])
+    assert r['status'] in ('satisfied','needs_optimization','insufficient','review')
+
+
+def test_quality_alerts():
+    from ml_engine import inspect_quality
+    df=pd.DataFrame({'x':[1,1,np.nan,np.inf], 'target':[0,0,1,1]})
+    q=inspect_quality(df,'target')
+    assert q['Missing feature values']==1 and q['Duplicate records']==1 and q['Infinite values']==1
+
+
+def test_display_names():
+    from ml_engine import display_labels
+    assert display_labels(['0','1'],{'0':'Apple','1':'Mango'})==['Apple','Mango']
+    with pytest.raises(ValueError): display_labels(['0','1'],{'0':'Apple','1':'Apple'})
+
+
+def test_skip_comparison_when_baseline_meets_goal(data, monkeypatch):
+    import ml_engine as engine
+    state = engine.train_model(data, 'target', 'decision_tree', .01)
+    def unexpected(*args, **kwargs):
+        pytest.fail('Cleaning candidates should not run when baseline meets goal')
+    monkeypatch.setattr(engine, 'evaluate_strategy', unexpected)
+    result = engine.validate_model(state, optimize=True)
+    assert result['target_achieved']
+    assert not result['optimized'] and not result['strategy_results']
+    assert result['best_strategy'] == 'baseline'
+
+
+def test_no_comparison_even_when_goal_missed(data, monkeypatch):
+    import ml_engine as engine
+    state = engine.train_model(data, 'target', 'naive_bayes', 1.0)
+    def unexpected(*args, **kwargs):
+        pytest.fail('Sequential evaluation must not compare cleaning candidates')
+    monkeypatch.setattr(engine, 'evaluate_strategy', unexpected)
+    result = engine.validate_model(state, optimize=True)
+    assert not result['optimized'] and not result['strategy_results']
+
+def test_selected_cleaning_preprocessor(data):
+    import ml_engine as engine
+    state = engine.train_model(data, 'target', 'naive_bayes', cleaning_strategy='median')
+    result = engine.validate_model(state)
+    assert not result['strategy_results']
+    assert result['error'] is None

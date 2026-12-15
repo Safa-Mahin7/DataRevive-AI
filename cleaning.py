@@ -387,6 +387,15 @@ def _safe_value(value):
     return value
 
 
+def _invalid_range_mask(col, values):
+    name = _normalize(col)
+    if name in ("age", "patientage", "studentage"):
+        return (values < 0) | (values > 120)
+    if name in ("percentage", "attendancepercentage", "discountpercentage", "markspercentage"):
+        return (values < 0) | (values > 100)
+    return pd.Series(False, index=values.index)
+
+
 def clean_dataset(df, strategy="median",
                   target_column=None, context=None):
 
@@ -483,6 +492,17 @@ def clean_dataset(df, strategy="median",
                     "Removed unnecessary whitespace"
                 )
 
+    # Exclude known range violations before estimating replacements.
+    invalid_originals = {}
+    for col in numeric_cols:
+        mask = _invalid_range_mask(col, cleaned[col])
+        # No valid donor: retain the original for manual review.
+        if not cleaned.loc[~mask, col].notna().any():
+            continue
+        for idx in cleaned.index[mask]:
+            invalid_originals[(idx, col)] = cleaned.at[idx, col]
+        cleaned.loc[mask, col] = np.nan
+
     # Numeric missing value recovery
     usable_numeric = [
         c for c in numeric_cols
@@ -521,8 +541,8 @@ def clean_dataset(df, strategy="median",
                 cleaned.at[idx, col] = new
 
                 log_change(
-                    idx, col, None, new,
-                    "Estimated using KNN imputation"
+                    idx, col, invalid_originals.get((idx, col)), new,
+                    "Invalid range; estimated using KNN imputation" if (idx, col) in invalid_originals else "Estimated using KNN imputation"
                 )
 
     else:
@@ -542,8 +562,8 @@ def clean_dataset(df, strategy="median",
                 cleaned.at[idx, col] = fill
 
                 log_change(
-                    idx, col, None, fill,
-                    f"Estimated using {strategy} imputation"
+                    idx, col, invalid_originals.get((idx, col)), fill,
+                    f"Invalid range; estimated using {strategy} imputation" if (idx, col) in invalid_originals else f"Estimated using {strategy} imputation"
                 )
 
     # Categorical missing value recovery
@@ -826,9 +846,10 @@ def _prepare_numeric(X):
             frame[col], errors="coerce"
         )
 
-    return frame.replace(
-        [np.inf, -np.inf], np.nan
-    ).astype(float)
+    frame = frame.replace([np.inf, -np.inf], np.nan).astype(float)
+    for col in frame.columns:
+        frame.loc[_invalid_range_mask(col, frame[col]), col] = np.nan
+    return frame
 
 
 def _prepare_categorical(X):
@@ -1060,5 +1081,46 @@ def detect_errors(df, context=None):
         for e in report["errors"]
     )
 
+    report["quality_score"] = _quality(df, report["errors"])
+    outliers = {(e["row_id"], e["column"]) for e in report["errors"] if e["error_type"] == "outlier"}
+    report["statistical_conformity"] = round(100 * (1 - len(outliers) / df.size), 2) if df.size else None
     return report
 
+
+
+
+def outlier_suggestions(df, protected_columns=(), context=None):
+    report = detect_errors(df, context)
+    errors = report['errors']
+    excluded = {(e['row_id'], e['column']) for e in errors if e['error_type'] in ('outlier','logical','corrupted')}
+    suggestions = []
+    for col in df.columns:
+        if col in protected_columns or _normalize(col).endswith('id'):
+            continue
+        candidates = [e for e in errors if e['column'] == col and e['error_type'] == 'outlier']
+        if not candidates:
+            continue
+        values = pd.to_numeric(df[col], errors='coerce').replace([np.inf,-np.inf],np.nan)
+        donors = values.loc[[i for i in df.index if (i,col) not in excluded]].dropna()
+        if donors.empty:
+            continue
+        replacement = float(donors.median())
+        for e in candidates:
+            suggestions.append(dict(row_id=e['row_id'], column=col, original_value=_safe_value(e['value']), corrected_value=replacement, reason='Estimated median of non-flagged values', status='review_required'))
+    return suggestions
+
+
+def apply_outlier_review(result, selected, protected_columns=(), context=None):
+    frame = result['cleaned_df'].copy(deep=True)
+    allowed = {(e['row_id'],e['column']):e for e in outlier_suggestions(frame, protected_columns, context)}
+    changes = []
+    for key in selected:
+        if key not in allowed:
+            raise ValueError('Suggestion is stale or protected')
+        e = allowed[key]
+        frame[e['column']] = frame[e['column']].astype(float)
+        frame.at[e['row_id'],e['column']] = e['corrected_value']
+        changes.append(dict(e,status='applied'))
+    after = detect_errors(frame, context)
+    review = [dict(row_id=e['row_id'],column=e['column'],original_value=_safe_value(e['value']),corrected_value=None,reason=e['reason'],status='review_required') for e in after['errors']]
+    return dict(result,cleaned_df=frame,quality_after=after['quality_score'],errors_after=after,corrections=result['corrections']+changes,uncertain_errors=review)

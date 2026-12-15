@@ -1,0 +1,11 @@
+record_id,region,delivery_days,customer_rating,service_type
+DR-001,North,3,4.7,Standard
+DR-002,West,5,4.1,Express
+DR-003,North,,3.9,Standard
+DR-004,South,2,4.8,Express
+DR-005,East,7,,Standard
+DR-006,West,4,4.2,Economy
+DR-007,South,3,4.6,Standard
+DR-008,East,6,3.8,Express
+DR-009,North,2,4.9,Economy
+DR-010,West,,4.0,Standard

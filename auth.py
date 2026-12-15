@@ -8,7 +8,8 @@ from dotenv import load_dotenv
 from supabase import create_client
 from supabase.lib.client_options import SyncClientOptions
 from supabase_auth._sync.storage import SyncMemoryStorage
-from oauth_bridge import APP_URL, COOKIE, start_bridge, consume_ticket
+from oauth_bridge import APP_URL, BRIDGE_URL, COOKIE, start_bridge, consume_ticket
+import session_store as sessions
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
@@ -63,21 +64,37 @@ def get_supabase():
     return st.session_state["supabase_client"]
 
 
+def _browser_id():
+    return st.context.cookies.get(sessions.BROWSER_COOKIE)
+
+
+def auth_browser_ready():
+    return sessions.lookup(_browser_id()) is not None
+
+
+def browser_setup_url():
+    start_bridge(new_client)
+    return BRIDGE_URL + "/browser"
+
+
+def _set_identity(generation, client, user_id, email):
+    if st.session_state.get("auth_generation") != generation:
+        # A new browser tab or identity must not inherit another user's data.
+        st.session_state.clear()
+    st.session_state.update(
+        supabase_client=client, authenticated=True, auth_generation=generation,
+        user_id=user_id, user_email=email
+    )
+
+
 def _establish(client, response):
     if not response.session or not response.user:
         raise ValueError("No authenticated session.")
     verified = client.auth.get_user().user
     if not verified or str(verified.id) != str(response.user.id):
         raise ValueError("Invalid user session.")
-    # Never retain another user's dataset or reports during login.
-    old = st.session_state.get("supabase_client")
-    if old is not None and old is not client:
-        _sign_out(old)
-    st.session_state.clear()
-    st.session_state["supabase_client"] = client
-    st.session_state["authenticated"] = True
-    st.session_state["user_id"] = str(verified.id)
-    st.session_state["user_email"] = verified.email or ""
+    generation = sessions.bind(_browser_id(), client, verified.id)
+    _set_identity(generation, client, str(verified.id), verified.email or "")
 
 
 def register_user(email, password):
@@ -95,6 +112,8 @@ def register_user(email, password):
 
 
 def login_user(email, password):
+    if not auth_browser_ready():
+        return _failure("Open secure sign-in again before continuing.")
     client = None
     try:
         client = new_client()
@@ -109,6 +128,8 @@ def login_user(email, password):
 
 
 def verify_email(email, code):
+    if not auth_browser_ready():
+        return _failure("Open secure sign-in again before continuing.")
     client = None
     try:
         client = new_client()
@@ -152,20 +173,18 @@ def complete_password_reset(email, code, new_password):
 
 
 def is_authenticated():
-    if not st.session_state.get("authenticated"):
+    """Revalidate on every rerun, including a fresh Streamlit WebSocket."""
+    identity = sessions.verify(_browser_id())
+    if identity is None:
+        if st.session_state.get("authenticated"):
+            st.session_state.clear()
         return False
-    try:
-        client = st.session_state["supabase_client"]
-        if client.auth.get_session() is None:
-            return False
-        user = client.auth.get_user().user
-        return bool(user and str(user.id) == st.session_state.get("user_id"))
-    except Exception:
-        return False
+    _set_identity(*identity)
+    return True
 
 
 def logout_user():
-    _sign_out(st.session_state.get("supabase_client"))
+    sessions.logout(_browser_id(), st.session_state.get("auth_generation"))
     st.session_state.clear()
     st.query_params.clear()
 
@@ -175,13 +194,17 @@ def google_login_url():
 
 
 def handle_oauth_return():
+    view = st.query_params.get("auth_view")
+    if view == "login":
+        del st.query_params["auth_view"]
+        st.session_state["route"] = "login"
     ticket = st.query_params.get("auth_ticket")
     status = st.query_params.get("auth_status")
     if ticket is None and status is None:
         return
     st.query_params.clear()
     if ticket:
-        tokens = consume_ticket(ticket, st.context.cookies.get(COOKIE))
+        tokens = consume_ticket(ticket, st.context.cookies.get(COOKIE), _browser_id())
         if tokens:
             client = None
             try:
@@ -192,4 +215,5 @@ def handle_oauth_return():
                 return
             except Exception:
                 _sign_out(client)
+    st.session_state["route"] = "login"
     st.error("Google sign-in could not be completed. Start a fresh Google login in this browser.")
